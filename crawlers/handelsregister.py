@@ -173,35 +173,31 @@ class HandelsregisterCrawler:
             # 3. Fill search field
             self._page.locator('[id="form:schlagwoerter"]').fill(name)
 
-            # 5. Select Bundesland (NEW PrimeFaces Fix)
+            # Cookie-Banner wegklicken (einmalig pro Session)
             try:
-                # 1. Cookie-Banner wegklicken falls vorhanden (Sicherheitshalber nochmal)
                 cookie_btn = self._page.locator("text=Verstanden")
-                if cookie_btn.is_visible(timeout=1000):
+                if cookie_btn.is_visible(timeout=3000):
                     cookie_btn.click()
                     time.sleep(0.5)
+            except Exception:
+                pass
 
-                # 2. Robusterer Ansatz via JavaScript: 
-                # Das li-Element finden und den Klick auf die Checkbox darin forcieren
-                state_label = "Berlin" if "BERLIN" in bundesland.upper() else bundesland
-                self._page.evaluate("""
-                    (state) => {
-                        const items = document.querySelectorAll(
-                            '#form\\\\:bundeslaender .ui-selectmanycheckbox li'
-                        );
-                        for (const item of items) {
-                            if (item.textContent.trim() === state) {
-                                const cb = item.querySelector('input[type=checkbox]');
-                                if (cb) cb.click();
-                                break;
-                            }
+            # Bundesland via JavaScript setzen (PrimeFaces-sicher)
+            self._page.evaluate("""
+                () => {
+                    const items = document.querySelectorAll(
+                        '#form\\\\:bundeslaender .ui-selectmanycheckbox li'
+                    );
+                    for (const item of items) {
+                        if (item.textContent.trim() === 'Berlin') {
+                            const cb = item.querySelector('input[type=checkbox]');
+                            if (cb && !cb.checked) cb.click();
+                            break;
                         }
                     }
-                """, state_label)
-                time.sleep(1) # AJAX abwarten
-
-            except Exception as e:
-                logger.warning(f"Bundesland-Selektor fehlgeschlagen: {e}")
+                }
+            """)
+            time.sleep(1)  # AJAX abwarten
 
             # 6. Submit
             logger.info("Clicking Suchen...")

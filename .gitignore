@@ -17,6 +17,8 @@ build/
 debug_*.png
 debug_*.html
 smoke_test.py
+smoke_test_e2e.py
+e2e_results.json
 
 # Neo4j Export
 nodes.csv

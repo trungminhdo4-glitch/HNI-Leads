@@ -13,6 +13,33 @@ from models.neo4j_connector import Neo4jConnector
 
 st.set_page_config(page_title="Legal-OSINT-Tracker Berlin", layout="wide")
 
+def _load_demo_data() -> list:
+    """Lädt Demo-Fixtures wenn Neo4j offline."""
+    return [
+        {
+            "firmenname": "Demo Vermögensverwaltung GmbH",
+            "register_nr": "HRB 123456 B",
+            "liquiditaet_score": 0.87,
+            "sitz": "Charlottenburg"
+        },
+        {
+            "firmenname": "Berlin Capital GmbH",
+            "register_nr": "HRB 789012 B",
+            "liquiditaet_score": 0.65,
+            "sitz": "Mitte"
+        }
+    ]
+
+
+def load_companies():
+    try:
+        with Neo4jConnector(**get_settings()["neo4j"]) as db:
+            return db.run("MATCH (c:Company) RETURN c LIMIT 50")
+    except Exception as e:
+        st.warning(f"Neo4j nicht erreichbar: {e}")
+        return _load_demo_data()
+
+
 def get_db_connection():
     try:
         settings = get_settings()["neo4j"]
