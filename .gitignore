@@ -1,0 +1,31 @@
+﻿# Secrets
+config/settings.yaml
+*.env
+.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Debug-Outputs
+debug_*.png
+debug_*.html
+smoke_test.py
+
+# Neo4j Export
+nodes.csv
+edges.csv
+
+# spaCy & Playwright (extern installiert, nicht im Repo)
+D:/spacy_data/
+D:/playwright-browsers/
+
+# OS
+.DS_Store
+Thumbs.db
