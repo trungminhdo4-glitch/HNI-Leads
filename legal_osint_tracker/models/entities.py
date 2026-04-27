@@ -68,6 +68,7 @@ class CompanyRecord(BaseModel):
     email: Optional[str] = None
     unternehmensgegenstand: Optional[str] = None
     stammkapital_eur: Optional[float] = None
+    ansprechpartner: Optional[str] = None
 
 
 class MAListingRecord(BaseModel):
