@@ -5,5 +5,11 @@ from legal_osint_tracker.sources.bundesanzeiger_client import (
     extract_betrag,
 )
 from legal_osint_tracker.sources.handelsregister_client import HandelsregisterClient
+from legal_osint_tracker.sources.insolvenz_client import InsolvenzClient
 
-__all__ = ["BundesanzeigerClient", "extract_betrag", "HandelsregisterClient"]
+__all__ = [
+    "BundesanzeigerClient",
+    "extract_betrag",
+    "HandelsregisterClient",
+    "InsolvenzClient",
+]
