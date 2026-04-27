@@ -87,7 +87,7 @@ class BundesanzeigerCrawler:
     """
 
     BASE_URL = "https://www.bundesanzeiger.de"
-    SEARCH_URL = f"{BASE_URL}/pub/de/suche"
+    SEARCH_URL = f"{BASE_URL}/pub/de/suche?0"  # neue UI-URL (April 2026)
     ROBOTS_TXT_URL = f"{BASE_URL}/robots.txt"
 
     def __init__(self, delay_seconds: float = 4.0, headless: bool = True):
@@ -596,10 +596,11 @@ class BundesanzeigerCrawler:
                         page.goto(self.SEARCH_URL, wait_until="networkidle", timeout=15000)
                         time.sleep(self.delay_seconds)
 
-                        # Cookie-Banner akzeptieren (beim ersten Aufruf)
+                        # Cookie-Banner akzeptieren (MUSS vor Kategorie-Auswahl sein)
                         self._accept_cookie_banner(page)
+                        time.sleep(1.0)  # Warten bis Formular nach Cookie-Banner reaktiviert ist
 
-                        # Kategorie auswählen
+                        # Kategorie auswählen (Radio-Button ist in collapse-Panel — JS-Ansatz)
                         self._select_kategorie(page, kategorie_id)
                         time.sleep(1.0)
 
