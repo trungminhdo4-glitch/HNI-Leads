@@ -113,21 +113,19 @@ class HandelsregisterCrawler:
             self._page.goto(self.WELCOME_URL, wait_until="networkidle", timeout=30000)
             time.sleep(self.delay_seconds)
             
-            # Click the link (Fuzzy match as it might be 'Erweiterte Suche' or in a menu)
-            # Element kann außerhalb des Viewports sein — scroll_into_view_if_needed() zuerst
-            erw_link = self._page.locator("text=/Erweiterte Suche/i").first
-            try:
-                erw_link.scroll_into_view_if_needed(timeout=5000)
-            except Exception:
-                pass
-            try:
-                erw_link.click(timeout=10000)
-            except Exception:
-                # Fallback: JS-Klick
+            # Klick auf 'Erweiterte Suche' via stabiler ID: naviForm:erweiterteSucheLink
+            # WICHTIG: Es gibt zwei 'Erweiterte Suche' Links:
+            # 1. headerForm-Link: öffnet AJAX-Sidebar, navigiert NICHT
+            # 2. naviForm:erweiterteSucheLink: navigiert zu erweitertesuche/welcome.xhtml
+            navi_link = self._page.locator("#naviForm\\:erweiterteSucheLink")
+            if navi_link.count() > 0 and navi_link.first.is_visible():
+                navi_link.first.click()
+            else:
+                # Fallback: zweiter Link in der Menüliste
                 self._page.evaluate("""
                     () => {
-                        const links = [...document.querySelectorAll('a, span, li')];
-                        const el = links.find(e => /erweiterte suche/i.test(e.textContent));
+                        const links = [...document.querySelectorAll('a.ui-menuitem-link')];
+                        const el = links.find(e => /erweiterte suche/i.test(e.textContent.trim()));
                         if (el) el.click();
                     }
                 """)
