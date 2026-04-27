@@ -13,7 +13,9 @@ dependencies = [
     "streamlit>=1.35.0",
     "pyyaml>=6.0.0",
     "feedparser>=6.0.10",
-    "rapidfuzz>=3.6.0"
+    "rapidfuzz>=3.6.0",
+    "tenacity>=8.2.0",
+    "shared-contracts @ git+https://github.com/trungminhdo4-glitch/shared-contracts.git@v1.0.0",
 ]
 
 [tool.setuptools.packages.find]
