@@ -25,7 +25,6 @@ from legal_osint_tracker.sqlite_schema import ensure_insolvenz_leads_table
 from legal_osint_tracker.sources.bundesanzeiger_client import BundesanzeigerClient
 from legal_osint_tracker.sources.handelsregister_client import HandelsregisterClient
 from legal_osint_tracker.sources.impressum_scraper import ImpressumScraper
-from legal_osint_tracker.sources.insolvenz_client import InsolvenzClient
 
 logger = logging.getLogger(__name__)
 
@@ -265,7 +264,6 @@ def main() -> int:
     ba = BundesanzeigerClient(page_limit=args.ba_page_limit)
     scorer = LiquidityScorer()
     impressum = ImpressumScraper()
-    insol_client = InsolvenzClient()
 
     companies = hr.search_companies(
         args.schlagwort,
@@ -320,8 +318,31 @@ def main() -> int:
 
     upsert_buyer_leads_scored(DB_PATH, scored_for_db, dry_run=args.dry_run)
 
+    if not args.dry_run:
+        import sqlite3 as _sqlite3
+
+        conn = _sqlite3.connect(DB_PATH)
+        try:
+            rows = conn.execute(
+                "SELECT firmenname, geschaeftsfuehrer, telefon, liquidity_score "
+                "FROM buyer_leads ORDER BY liquidity_score DESC LIMIT 10"
+            ).fetchall()
+        finally:
+            conn.close()
+        logger.info("=== TOP LEADS ===")
+        for r in rows:
+            logger.info(
+                "%-40s | GF: %-20s | Tel: %-15s | Score: %.3f",
+                r[0],
+                r[1] or "—",
+                r[2] or "—",
+                r[3],
+            )
+
     if not args.skip_insolvenz:
-        insol_leads = insol_client.get_recent_berlin()
+        from legal_osint_tracker.sources.insolvenz_client import InsolvenzClient
+
+        insol_leads = InsolvenzClient().get_recent_berlin()
         insol_count = upsert_insolvenz_leads(DB_PATH, insol_leads, dry_run=args.dry_run)
     else:
         logger.info("Insolvenz übersprungen (--skip-insolvenz).")
