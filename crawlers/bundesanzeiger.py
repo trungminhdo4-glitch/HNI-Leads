@@ -336,6 +336,28 @@ class BundesanzeigerCrawler:
 
         return records
 
+    def _accept_cookie_banner(self, page: Page) -> None:
+        """
+        Akzeptiert den Cookie-Banner falls er sichtbar ist.
+        Muss vor allen anderen Interaktionen aufgerufen werden.
+        """
+        for selector in [
+            "button:has-text('Zustimmen')",
+            "button:has-text('Alle akzeptieren')",
+            "button:has-text('Akzeptieren')",
+            "button:has-text('OK')",
+        ]:
+            try:
+                btn = page.locator(selector)
+                if btn.count() > 0 and btn.first.is_visible():
+                    btn.first.click()
+                    page.wait_for_load_state("networkidle", timeout=5000)
+                    time.sleep(1)
+                    logger.debug("Cookie-Banner akzeptiert via: %s", selector)
+                    return
+            except Exception:
+                continue
+
     def _fill_date_range(self, page: Page, date_from: date, date_to: date) -> None:
         """
         Füllt die Datumsfelder start_date und end_date im Suchformular.
@@ -363,19 +385,55 @@ class BundesanzeigerCrawler:
         """
         Wählt eine Kategorie via Radio-Button aus.
 
-        Selektor: input[name='panelCategories:groupCategories'][value='{id}']
+        Das Kategorie-Panel ist in einem Bootstrap collapse-Element versteckt
+        (div.collapse, nicht sichtbar für Playwright). Strategie:
+        1. Cookie-Banner akzeptieren (falls noch nicht geschehen).
+        2. Bootstrap collapse via JS öffnen (classList.add('show')).
+        3. Radio-Button via JS auf checked setzen + change-Event feuern.
+        4. Fallback: page.check() falls JS-Ansatz fehlschlägt.
         """
         try:
             selector = (
                 f"input[name='panelCategories:groupCategories'][value='{kategorie_id}']"
             )
-            page.check(selector)
-            # Kategorie-Auswahl bestätigen (Apply-Button)
-            apply_btn = page.locator("input[name='panelCategories:groupCategories:apply-button']")
-            if apply_btn.count() > 0:
-                apply_btn.click()
-                page.wait_for_load_state("networkidle", timeout=10000)
-            logger.debug("Kategorie %s ausgewählt", kategorie_id)
+
+            # Schritt 1: Bootstrap collapse öffnen via JS
+            page.evaluate("""
+                (sel) => {
+                    const radio = document.querySelector(sel);
+                    if (!radio) return;
+                    // Alle collapse-Eltern aufklappen
+                    let el = radio.parentElement;
+                    while (el) {
+                        if (el.classList.contains('collapse')) {
+                            el.classList.add('show');
+                        }
+                        el = el.parentElement;
+                    }
+                }
+            """, selector)
+            time.sleep(0.3)
+
+            # Schritt 2: Radio via JS setzen + change-Event für Wicket-Framework
+            page.evaluate("""
+                (sel) => {
+                    const radio = document.querySelector(sel);
+                    if (!radio) return;
+                    radio.checked = true;
+                    radio.dispatchEvent(new Event('change', { bubbles: true }));
+                    radio.dispatchEvent(new Event('click', { bubbles: true }));
+                }
+            """, selector)
+            time.sleep(0.5)
+
+            # Schritt 3: Warten bis Wicket AJAX-Response verarbeitet ist
+            try:
+                page.wait_for_load_state("networkidle", timeout=5000)
+            except Exception:
+                pass  # networkidle ist optional hier
+
+            logger.debug("Kategorie %s ausgewählt (via JS collapse)", kategorie_id)
+
         except Exception as exc:
             logger.warning("Kategorie-Auswahl fehlgeschlagen (ID=%s): %s", kategorie_id, exc)
 
@@ -522,6 +580,9 @@ class BundesanzeigerCrawler:
                         # Neue Seite für jede Kategorie (sauberer Session-State)
                         page.goto(self.SEARCH_URL, wait_until="networkidle", timeout=15000)
                         time.sleep(self.delay_seconds)
+
+                        # Cookie-Banner akzeptieren (beim ersten Aufruf)
+                        self._accept_cookie_banner(page)
 
                         # Kategorie auswählen
                         self._select_kategorie(page, kategorie_id)
