@@ -232,7 +232,7 @@ class HandelsregisterCrawler:
 
             # 6. Submit
             logger.info("Clicking Suchen...")
-            self._page.locator('[id="form:suchenBtn"]').click()
+            self._page.locator('[id="form:btnSuche"]').click()
             
             # Wait for results or 'no results' message
             try:
