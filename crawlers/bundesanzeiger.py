@@ -225,59 +225,102 @@ class BundesanzeigerCrawler:
         """
         Parst Ergebnisse eines breiten Kategorie-Scans ohne vorgegebenen Firmennamen.
 
-        Im Gegensatz zu `_parse_announcements` extrahiert diese Methode den
-        Firmennamen aus dem Ergebnis-Item selbst (statt ihn als Parameter zu erhalten).
+        Selektoren (live verifiziert April 2026):
+        - Ergebnis-Container: div.result_container
+        - Ergebnis-Zeilen: div.row (außer div.result_header)
+        - Firmenname: div.first (erstes div in der Zeile, enthält "Firmenname Sitz")
+        - Kategorie-Text: div.part
+        - Meldungstyp-Link: a (href auf /pub/de/suche-...)
+        - Datum: div.date
+
+        Firmenname-Extraktion:
+        div.first enthält "Firmenname GmbHSitz" (kein Trennzeichen zwischen Name und Stadt).
+        Wir trennen an bekannten Rechtsform-Suffixen (GmbH, UG, AG, KG, OHG, PartG, eG, SE).
+        Fallback: gesamter Text des div.first (max 100 Zeichen).
         """
         from bs4 import BeautifulSoup
+
+        # Rechtsform-Suffixe für Firmenname-Extraktion (Reihenfolge: längste zuerst)
+        RECHTSFORM_SUFFIXE = [
+            "GmbH & Co. KG", "GmbH & Co.KG", "UG (haftungsbeschränkt) & Co. KG",
+            "UG (haftungsbeschränkt)", "GmbH", "AG", "SE", "KGaA", "KG", "OHG",
+            "PartG mbB", "PartG", "eG", "SCE", "GbR",
+        ]
+
+        def _extract_firmenname(raw: str) -> str:
+            """Extrahiert den Firmennamen aus 'Firmenname GmbHSitz'-String."""
+            raw = raw.strip()
+            for suffix in RECHTSFORM_SUFFIXE:
+                idx = raw.find(suffix)
+                if idx != -1:
+                    return (raw[:idx + len(suffix)]).strip()[:100]
+            # Fallback: alles vor dem ersten Großbuchstaben nach einem Kleinbuchstaben
+            # (heuristisch: "Muster GmbHBerlin" → Stadtname beginnt nach GmbH)
+            return raw[:100]
 
         soup = BeautifulSoup(html, "html.parser")
         records: List[AnnouncementRecord] = []
 
-        items = (
-            soup.find_all("div", class_="result-item")
-            or soup.find_all("tr", class_="result")
-            or soup.find_all("div", class_="publication-item")
-            or soup.find_all("li", class_="result")
-        )
+        # Primärer Container (live verifiziert)
+        container = soup.find("div", class_="result_container")
+        if not container:
+            logger.warning(
+                "result_container nicht gefunden | Kategorie=%s | HTML-Länge=%d",
+                kategorie_name, len(html),
+            )
+            return records
+
+        # Alle Ergebnis-Zeilen (div.row), Header-Zeile ausschließen
+        rows = [
+            r for r in container.find_all("div", class_="row")
+            if "result_header" not in (r.get("class") or [])
+            and "sticky-top" not in (r.get("class") or [])
+        ]
 
         logger.info(
-            "Breiter Scan | Kategorie=%s | Gefundene Items=%d", kategorie_name, len(items)
+            "Breiter Scan | Kategorie=%s | Gefundene Zeilen=%d", kategorie_name, len(rows)
         )
 
-        for item in items:
+        for row in rows:
             try:
-                title_elem = item.find("a")
-                if not title_elem:
+                # Firmenname aus div.first
+                first_div = row.find("div", class_="first")
+                if not first_div:
+                    continue
+                raw_name = first_div.get_text(strip=True)
+                firmenname = _extract_firmenname(raw_name)
+                if not firmenname:
                     continue
 
-                title = title_elem.get_text(strip=True)
-                href = title_elem.get("href", "")
+                # Meldungstyp-Link (href + Kategorie-Text)
+                link_elem = row.find("a", href=True)
+                href = link_elem.get("href", "") if link_elem else ""
                 url = self.BASE_URL + href if href.startswith("/") else href
-                info_text = item.get_text(separator=" ", strip=True)
 
-                # Datum
-                date_match = re.search(r"(\d{2}\.\d{2}\.\d{4})", info_text)
+                # Meldungstyp-Text aus div.info
+                info_div = row.find("div", class_="info")
+                meldungstyp = info_div.get_text(strip=True) if info_div else ""
+
+                # Datum aus div.date
+                date_div = row.find("div", class_="date")
+                date_text = date_div.get_text(strip=True) if date_div else ""
+                date_match = re.search(r"(\d{2}\.\d{2}\.\d{4})", date_text)
                 pub_date = (
                     datetime.strptime(date_match.group(1), "%d.%m.%Y").date()
                     if date_match
                     else date.today()
                 )
 
-                # Firmenname aus dem Titel extrahieren.
-                # Bundesanzeiger-Titel haben oft das Format: "Firmenname GmbH, Sitz"
-                # Wir nehmen alles vor dem ersten Komma als Firmennamen-Kandidat.
-                firmenname_kandidat = title.split(",")[0].strip() if "," in title else title.strip()
-                firmenname_kandidat = firmenname_kandidat[:100]  # Längen-Cap
+                # Kategorie klassifizieren
+                kategorie = self._classify_kategorie(meldungstyp)
 
-                # Kategorie aus Kontext klassifizieren
-                kategorie = self._classify_kategorie(title + " " + info_text)
-
-                snippet = self._anonymize_snippet(info_text[:600])
-                fid = hashlib.sha256(firmenname_kandidat.encode()).hexdigest()[:12]
+                # Snippet: Firmenname + Meldungstyp (keine PII in Broad-Scan-Zeilen)
+                snippet = f"{firmenname} | {meldungstyp}"
+                fid = hashlib.sha256(firmenname.encode()).hexdigest()[:12]
 
                 record = AnnouncementRecord(
                     firmen_id=fid,
-                    firmenname=firmenname_kandidat,
+                    firmenname=firmenname,
                     publikationsdatum=pub_date,
                     kategorie=kategorie,
                     betrag_eur=None,
@@ -289,7 +332,7 @@ class BundesanzeigerCrawler:
                 records.append(record)
 
             except Exception as exc:
-                logger.warning("Parsing-Fehler bei Broad-Scan-Item: %s", exc)
+                logger.warning("Parsing-Fehler bei Broad-Scan-Zeile: %s", exc)
 
         return records
 
@@ -407,6 +450,7 @@ class BundesanzeigerCrawler:
         self,
         kategorien: Optional[List[str]] = None,
         tage: int = 7,
+        max_pages: int = 1,
         max_results_per_kategorie: int = 100,
     ) -> List[AnnouncementRecord]:
         """
@@ -425,6 +469,9 @@ class BundesanzeigerCrawler:
             kategorien: Liste von Kategorie-Schlüsseln aus KATEGORIE_IDS.
                         Standard: Hني_DISCOVERY_KATEGORIEN (GmbH_UG, AG_SE, Personengesellschaften).
             tage: Anzahl der Tage zurück (Standard: 7). Datumsbereich: heute-tage bis heute.
+            max_pages: Maximale Anzahl Seiten pro Kategorie (Standard: 1).
+                       Für den ersten Validierungslauf empfohlen: 1 (ca. 20 Ergebnisse).
+                       Für Produktions-Scans: 5 (ca. 100 Ergebnisse, 15-20 Min. Laufzeit).
             max_results_per_kategorie: Maximale Anzahl Ergebnisse pro Kategorie.
                                        Verhindert Memory-Overflow bei breiten Scans.
 
@@ -490,24 +537,58 @@ class BundesanzeigerCrawler:
                         page.click('input[name="search-button"]')
                         page.wait_for_load_state("networkidle", timeout=20000)
 
-                        html_content = page.content()
-                        records = self._parse_broad_scan(html_content, kategorie_name)
+                        new_records_total = 0
 
-                        # Deduplizierung und Limit
-                        new_records = 0
-                        for record in records:
-                            if record.quelle_url not in seen_urls:
-                                seen_urls.add(record.quelle_url)
-                                all_records.append(record)
-                                new_records += 1
-                                if new_records >= max_results_per_kategorie:
+                        for page_num in range(1, max_pages + 1):
+                            html_content = page.content()
+                            records = self._parse_broad_scan(html_content, kategorie_name)
+
+                            if not records:
+                                logger.debug(
+                                    "Keine Ergebnisse auf Seite %d für Kategorie '%s' — Stop.",
+                                    page_num, kategorie_name,
+                                )
+                                break
+
+                            # Deduplizierung und Limit
+                            for record in records:
+                                if record.quelle_url not in seen_urls:
+                                    seen_urls.add(record.quelle_url)
+                                    all_records.append(record)
+                                    new_records_total += 1
+                                    if new_records_total >= max_results_per_kategorie:
+                                        break
+
+                            logger.info(
+                                "Kategorie '%s' Seite %d/%d | Neue Records=%d | Gesamt=%d",
+                                kategorie_name, page_num, max_pages,
+                                new_records_total, len(all_records),
+                            )
+
+                            if new_records_total >= max_results_per_kategorie:
+                                break
+
+                            # Nächste Seite navigieren (falls vorhanden)
+                            if page_num < max_pages:
+                                next_btn = page.locator(
+                                    "a.page-link[aria-label='Next'], "
+                                    "a[class*='next'], "
+                                    "li.page-item:not(.disabled) a[rel='next']"
+                                )
+                                if next_btn.count() > 0:
+                                    next_btn.first.click()
+                                    page.wait_for_load_state("networkidle", timeout=15000)
+                                    time.sleep(self.delay_seconds)
+                                else:
+                                    logger.debug(
+                                        "Kein 'Nächste Seite'-Button | Kategorie='%s' | Seite=%d",
+                                        kategorie_name, page_num,
+                                    )
                                     break
 
                         logger.info(
                             "Kategorie '%s' abgeschlossen | Neue Records=%d | Gesamt=%d",
-                            kategorie_name,
-                            new_records,
-                            len(all_records),
+                            kategorie_name, new_records_total, len(all_records),
                         )
 
                         # Höfliche Pause zwischen Kategorien
