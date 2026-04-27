@@ -145,9 +145,15 @@ class HandelsregisterCrawler:
             # -------------------------------
             
             # 3. Extract ViewState
-            self._page.wait_for_selector('[name="javax.faces.ViewState"]', timeout=10000)
-            view_state_element = self._page.locator('[name="javax.faces.ViewState"]').first
-            self._view_state = view_state_element.get_attribute("value")
+            # WICHTIG: ViewState ist ein hidden input (type="hidden") — niemals visible.
+            # wait_for_selector mit is_visible() schlägt immer fehl.
+            # Stattdessen: JS-Extraktion nach networkidle.
+            self._view_state = self._page.evaluate("""
+                () => {
+                    const el = document.querySelector('[name="javax.faces.ViewState"]');
+                    return el ? el.value : null;
+                }
+            """)
             
             if self._view_state:
                 self._session_init_time = time.time()
