@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+import unicodedata
 import warnings
 from datetime import UTC, datetime
 from typing import Any, Literal, Optional
@@ -152,6 +153,267 @@ def _register_nr_suffix(register_nr: str, bundesland: str, reg_type: str) -> str
     return r
 
 
+_FAMILY_TOKEN_DENY = frozenset(
+    {
+        "bestellt",
+        "allein",
+        "wenn",
+        "sind",
+        "wird",
+        "oder",
+        "die",
+        "mit",
+        "nicht",
+        "kein",
+        "sie",
+        "der",
+        "das",
+        "ein",
+        "eine",
+    }
+)
+
+
+# Oft im Gegenstand/Produkt-Text, nicht Personenname
+_NON_PERSON_SUBSTRINGS = (
+    "anlagen",
+    "vertrieb",
+    "handels",
+    "gesellschaft",
+    "betrieb",
+    "ausstattungen",
+    "verpackungs",
+    "baustoff",
+    "immobilie",
+    "wohnungs",
+)
+
+
+_GIVEN_FIRST_TOKEN_DENY = frozenset(
+    {
+        "der",
+        "die",
+        "das",
+        "und",
+        "oder",
+        "mit",
+        "von",
+        "zu",
+        "im",
+        "am",
+        "beim",
+        "vom",
+        "an",
+        "auf",
+        "es",
+        "sich",
+    }
+)
+
+
+_BOILERPLATE_HINTS = (
+    "so vertritt",
+    "vertritt er die gesellschaft",
+    "gemeinschaftlich durch",
+    "mehrere geschäftsführer",
+    "einzelvertretungsberechtigt",
+    "mit einem prokuristen",
+    "geschäftsführer in gemeinschaft",
+)
+
+
+def _token_looks_like_boilerplate(token: str) -> bool:
+    low = (token or "").strip().lower()
+    if len(low) < 3:
+        return True
+    if any(h in low for h in _BOILERPLATE_HINTS):
+        return True
+    if low in {"bestellt", "allein", "oder"}:
+        return True
+    return False
+
+
+def _looks_like_family_name_chunk(chunk: str) -> bool:
+    s = (chunk or "").strip()
+    if len(s) < 2 or len(s) > 90:
+        return False
+    low = s.lower()
+    if any(sub in low for sub in _NON_PERSON_SUBSTRINGS):
+        return False
+    if _token_looks_like_boilerplate(s):
+        return False
+    first_tok = s.split()[0].lower() if s.split() else ""
+    if first_tok in _FAMILY_TOKEN_DENY:
+        return False
+    # Nachname / Doppelname: Meier, von Müller, Müller-Schmidt
+    return bool(re.match(r"^(?:von\s+der\s+|von\s+|zu\s+)?[A-ZÄÖÜ][\w\-]*(?:[\s\-]+[A-ZÄÖÜ][\w\-]*)*$", s))
+
+
+def _looks_like_given_name_chunk(chunk: str) -> bool:
+    s = (chunk or "").strip()
+    if len(s) < 2 or len(s) > 90:
+        return False
+    low = s.lower()
+    if any(sub in low for sub in _NON_PERSON_SUBSTRINGS):
+        return False
+    if s.startswith("*"):
+        return False
+    if _token_looks_like_boilerplate(s):
+        return False
+    first_tok = s.split()[0].lower()
+    if first_tok in _GIVEN_FIRST_TOKEN_DENY:
+        return False
+    # HR zeigt üblicherweise Vornamen mit Großbuchstaben (inkl. „McDonald“)
+    if not re.match(r"^[A-ZÄÖÜ]", s.strip()):
+        return False
+    # Vornamen (ein oder mehrere Wörter)
+    return bool(
+        re.match(r"^[A-ZÄÖÜ][a-zäöüß\-]*(?:\s+[A-ZÄÖÜ][a-zäöüß\-]*)*$", s)
+        or re.match(r"^[A-ZÄÖÜ][a-zäöüß\-]*(?:\s+[a-zäöüß][a-zäöüß\-]*)+$", s)
+    )
+
+
+def _split_multi_person_chunks(blob: str) -> list[str]:
+    """Teilt GF-Abschnitt an typischen Trennern für mehrere Personen."""
+    b = re.sub(r"\s+", " ", (blob or "").strip())
+    if not b:
+        return []
+    parts = re.split(r"\s*(?:;|\|)\s*|\s*\n+", b)
+    out = [p.strip() for p in parts if p.strip()]
+    return out if out else [b]
+
+
+def _first_family_given_pair(chunk: str) -> Optional[tuple[str, str]]:
+    """
+    Aus einem Teilstück wie „Müller, Hans, Berlin“ oder „Mustermann, Eva Maria, Hamburg“
+    das Paar (Nachname(n), Vorname(n)) ermitteln.
+    """
+    chunk = chunk.strip()
+    if not chunk:
+        return None
+    # Text vor erstem Komma kann noch Label-Müll enthalten — schneide ab letztem „: “ vor Namen
+    if ":" in chunk.split(",")[0]:
+        chunk = re.sub(r"^.*?:\s*", "", chunk, count=1)
+    parts = [p.strip() for p in chunk.split(",")]
+    parts = [p for p in parts if p]
+    if len(parts) < 2:
+        return None
+    fam = parts[0].strip()
+    vor = parts[1].strip()
+    # „bestellt“ o. Ä. als Pseudo-Familienname
+    if not _looks_like_family_name_chunk(fam):
+        return None
+    if not _looks_like_given_name_chunk(vor):
+        return None
+    return (fam, vor)
+
+
+def _extract_si_pipe_geschaeftsfuehrer(text: str) -> Optional[str]:
+    """
+    Strukturierter SI-Export (Handelsregister): oft ``…| Vorname | Nachname | YYYY-MM-DD |…``.
+    Felder sind pipe-getrennt; vor dem Vornamen steht nicht immer eine Pipe am Zeilenanfang.
+    """
+    if not text or not text.strip():
+        return None
+    # SI liefert oft Felder durch Zeilenumbruch getrennt — zu Pipes normalisieren (nicht nur echtes "|" im Roh-HTML).
+    compact = re.sub(r"\s+", " ", text.replace("\n", "|")).strip()
+    fence = f"|{compact}|"
+    names: list[str] = []
+    seen: set[str] = set()
+    for m in re.finditer(
+        r"\|\s*([^|]{2,55}?)\s*\|\s*([^|]{2,55}?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|",
+        fence,
+    ):
+        vor, nach = m.group(1).strip(), m.group(2).strip()
+        if len(vor) < 2 or len(nach) < 2:
+            continue
+        # Nur ASCII-Buchstaben prüfen — vermeidet kaputte UTF-8-Zeichenklassen in Regex;
+        # Umlaute im Nachnamen werden über weiteres [A-Za-z] (z. B. „S“ in „Störmer“) erkannt.
+        if not re.search(r"[A-Za-z]", vor) or not re.search(r"[A-Za-z]", nach):
+            continue
+        if re.search(r"^\d+$", vor) or re.search(r"^\d+$", nach):
+            continue
+        if any(sub in vor.lower() for sub in _NON_PERSON_SUBSTRINGS) or any(
+            sub in nach.lower() for sub in _NON_PERSON_SUBSTRINGS
+        ):
+            continue
+        if vor.split()[0].lower() in _GIVEN_FIRST_TOKEN_DENY:
+            continue
+        pair = f"{nach}, {vor}"
+        if pair not in seen:
+            seen.add(pair)
+            names.append(pair)
+    return "; ".join(names) if names else None
+
+
+def _extract_geschaeftsfuehrer(text: str) -> Optional[str]:
+    """
+    Extrahiert Geschäftsführer-Namen aus HR-Auszug-Klartext (kein reiner Vertretungs-/Formularblock).
+    Rückgabe z. B. ``Müller, Hans`` oder ``Müller, Hans; Schmidt, Eva``.
+    """
+    if not text or not text.strip():
+        return None
+    si_gf = _extract_si_pipe_geschaeftsfuehrer(text)
+    if si_gf:
+        return si_gf
+
+    compact = re.sub(r"\s+", " ", text.strip())
+    collected: list[str] = []
+    seen: set[str] = set()
+
+    def add_pair(fam: str, vor: str) -> None:
+        pair = f"{fam.strip()}, {vor.strip()}"
+        if pair in seen:
+            return
+        seen.add(pair)
+        collected.append(pair)
+
+    # 1) Explizite Schlüsselwörter mit Komma-Namen direkt dahinter
+    kw_pat = re.compile(
+        r"(?:Geschäftsführer(?:in)?|Vorstand|Inhaber(?:in)?|persönlich haftende(?:r)? Gesellschafter)\s*:\s*",
+        flags=re.IGNORECASE,
+    )
+    for m in kw_pat.finditer(compact):
+        tail = compact[m.end() : m.end() + 550]
+        cut = re.split(
+            r"(?=Unternehmensgegenstand|Prokura\b|Stammkapital|Gesch[aä]ftsf[uü]hrer\b)",
+            tail,
+            maxsplit=1,
+        )[0]
+        for piece in _split_multi_person_chunks(cut):
+            pair = _first_family_given_pair(piece)
+            if pair:
+                add_pair(pair[0], pair[1])
+
+    # 2) „bestellt:“ mit Namen (nicht „bestellt, so vertritt“ — dort kein Doppelpunkt nach bestellt)
+    bestellt_pat = re.compile(
+        r"\bbestellt\s*:\s*(?![,\s]*so\b)([A-ZÄÖÜ][^,:]{0,90}?),\s*([A-ZÄÖÜa-zäöüß][^,:]{0,90}?)"
+        r"(?=\s*,|\s*$|\s+\*)",
+        flags=re.IGNORECASE,
+    )
+    for m in bestellt_pat.finditer(compact):
+        fam, vor = m.group(1).strip(), m.group(2).strip()
+        if _looks_like_family_name_chunk(fam) and _looks_like_given_name_chunk(vor):
+            add_pair(fam, vor)
+
+    # 3) Fallback: typisches „Nachname, Vorname, Stadt“ im gesamten Text (ohne Boilerplate-Zeilen)
+    if not collected:
+        for m in re.finditer(
+            r"\b([A-ZÄÖÜ][a-zäöüß\-]+(?:\s+[A-ZÄÖÜ][a-zäöüß\-]+)?),\s*"
+            r"([A-ZÄÖÜa-zäöüß][a-zäöüß\-]*(?:\s+[A-ZÄÖÜa-zäöüß][a-zäöüß\-]*)*),"
+            r"\s*(?:Berlin|Hamburg|München|Frankfurt|Köln|Leipzig|Dresden|[A-ZÄÖÜ][a-zäöüß\-]{2,20}|(?:\*|\d{1,2}\.\d{1,2}\.\d{4}))",
+            compact,
+        ):
+            fam, vor = m.group(1).strip(), m.group(2).strip()
+            low_ctx = compact[max(0, m.start() - 120) : m.end() + 40].lower()
+            if any(h in low_ctx for h in _BOILERPLATE_HINTS):
+                continue
+            if _looks_like_family_name_chunk(fam) and _looks_like_given_name_chunk(vor):
+                add_pair(fam, vor)
+
+    return "; ".join(collected) if collected else None
+
+
 def _parse_money_eur(text: str) -> Optional[float]:
     if not text:
         return None
@@ -274,22 +536,36 @@ def parse_structured_register_html(html: str) -> dict[str, Any]:
     Robust gegen Layout-Änderungen: mehrere Regex-/Label-Heuristiken.
     """
     soup = BeautifulSoup(html, "html.parser")
-    text = soup.get_text("\n", strip=True)
+    text = unicodedata.normalize("NFC", soup.get_text("\n", strip=True))
     out: dict[str, Any] = {
         "geschaeftsfuehrer": None,
         "unternehmensgegenstand": None,
         "stammkapital_eur": None,
     }
 
-    gf_match = re.search(
-        r"Gesch[aä]ftsf[uü]hrer\s*:?\s*(.+?)(?:\n|Unternehmensgegenstand|Stammkapital|€|EUR|$)",
+    gf_section = re.search(
+        r"Gesch[aä]ftsf[uü]hrer(?:in)?\s*:?\s*(.*?)"
+        r"(?=Unternehmensgegenstand|Prokura\b|Stammkapital|€\s*Stammkapital|Registerbekanntmachung|$)",
         text,
         flags=re.IGNORECASE | re.DOTALL,
     )
-    if gf_match:
-        raw = re.sub(r"\s+", " ", gf_match.group(1).strip())[:800]
-        if raw and len(raw) > 2:
-            out["geschaeftsfuehrer"] = raw
+    gf_blob = gf_section.group(1).strip() if gf_section else ""
+
+    blob_for_extract = gf_blob
+    if blob_for_extract and not re.search(r"Gesch[aä]ftsf[uü]hrer", blob_for_extract, flags=re.IGNORECASE):
+        blob_for_extract = "Geschäftsführer: " + blob_for_extract.strip()
+
+    extracted_gf = _extract_geschaeftsfuehrer(blob_for_extract) if blob_for_extract else None
+    if not extracted_gf:
+        extracted_gf = _extract_geschaeftsfuehrer(text)
+
+    if extracted_gf:
+        out["geschaeftsfuehrer"] = extracted_gf
+    elif gf_blob and len(gf_blob) > 15:
+        logger.debug(
+            "GF-Extraktion: kein Name erkannt; Klartext (1000 Zeichen): %s",
+            text[:1000],
+        )
 
     ug_match = re.search(
         r"Unternehmensgegenstand\s*:?\s*(.+?)(?:\n|Stammkapital|Gesch[aä]ftsf|€|$)",
