@@ -486,7 +486,22 @@ class BundesanzeigerCrawler:
                 if date_from and date_to:
                     self._fill_date_range(page, date_from, date_to)
 
-                page.click('input[name="search-button"]')
+                # Sichtbaren Suche-Button wählen (erstes Element ist tabindex=-1)
+                search_btns = page.locator('input[name="search-button"]')
+                clicked = False
+                for btn_idx in range(search_btns.count()):
+                    btn = search_btns.nth(btn_idx)
+                    if btn.is_visible():
+                        btn.click()
+                        clicked = True
+                        break
+                if not clicked:
+                    page.evaluate("""
+                        () => {
+                            const btn = document.querySelector('input[name="search-button"]');
+                            if (btn?.form) btn.form.submit();
+                        }
+                    """)
                 page.wait_for_load_state("networkidle", timeout=15000)
 
                 html_content = page.content()
@@ -594,8 +609,24 @@ class BundesanzeigerCrawler:
                         # Suche ohne Firmenname (leeres Volltext-Feld = alle Meldungen)
                         page.fill('input[name="fulltext"]', "")
 
-                        # Suche abschicken
-                        page.click('input[name="search-button"]')
+                        # Suche abschicken: sichtbaren Button wählen
+                        # (Es gibt zwei search-button Elemente; das erste ist tabindex=-1 und unsichtbar)
+                        search_btns = page.locator('input[name="search-button"]')
+                        clicked = False
+                        for btn_idx in range(search_btns.count()):
+                            btn = search_btns.nth(btn_idx)
+                            if btn.is_visible():
+                                btn.click()
+                                clicked = True
+                                break
+                        if not clicked:
+                            # Fallback: Form via JS absenden
+                            page.evaluate("""
+                                () => {
+                                    const btn = document.querySelector('input[name="search-button"]');
+                                    if (btn?.form) btn.form.submit();
+                                }
+                            """)
                         page.wait_for_load_state("networkidle", timeout=20000)
 
                         new_records_total = 0
