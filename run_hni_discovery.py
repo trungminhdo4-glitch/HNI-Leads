@@ -267,6 +267,7 @@ def run_discovery(
     tage: int,
     db_path: str,
     dry_run: bool = False,
+    max_pages: int = 1,
 ) -> None:
     """
     Hauptfunktion des HNI-Discovery-Orchestrators.
@@ -305,12 +306,16 @@ def run_discovery(
             logger.info("[DRY-RUN] Phase 1 übersprungen — kein Playwright.")
             announcements: List[AnnouncementRecord] = []
         else:
-            logger.info("Phase 1: Bundesanzeiger Broad-Scan | tage=%d", tage)
+            logger.info(
+                "Phase 1: Bundesanzeiger Broad-Scan | tage=%d | max_pages=%d",
+                tage, max_pages,
+            )
             try:
                 ba_crawler = BundesanzeigerCrawler(headless=True)
                 announcements = ba_crawler.scan_recent_publications(
                     kategorien=kategorien,
                     tage=tage,
+                    max_pages=max_pages,
                 )
                 logger.info("Phase 1 abgeschlossen | Meldungen=%d", len(announcements))
             except Exception as exc:
@@ -498,6 +503,14 @@ Beispiele:
         help=f"Mindest-Liquidity-Score für Qualifizierung (Standard: {LIQUIDITY_THRESHOLD}).",
     )
     parser.add_argument(
+        "--max-pages",
+        type=int,
+        default=1,
+        dest="max_pages",
+        help="Maximale Seiten pro Kategorie im BA-Scan (Standard: 1 ≈ 20 Ergebnisse). "
+             "Für Produktions-Scans: 5 (≈ 100 Ergebnisse, ~15-20 Min.).",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Kein Playwright, kein HR-Lookup — nur Logging. Für Tests und CI/CD.",
@@ -517,4 +530,5 @@ if __name__ == "__main__":
         tage=args.tage,
         db_path=args.db,
         dry_run=args.dry_run,
+        max_pages=args.max_pages,
     )
