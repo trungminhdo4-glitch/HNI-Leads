@@ -21,6 +21,21 @@ class InsolvenzLead(BaseModel):
     quelle_url: str
     entdeckt_am: datetime = Field(default_factory=_utcnow)
 
+
+class ImpressumData(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    firmenname: str
+    website: Optional[str] = None
+    impressum_url: Optional[str] = None
+    telefon: Optional[str] = None
+    email: Optional[str] = None
+    ansprechpartner: Optional[str] = None
+    adresse: Optional[str] = None
+    scrape_erfolgreich: bool = False
+    fehler: Optional[str] = None
+
+
 class CompanyRecord(BaseModel):
     """
     Represents a public record of a legal entity (e.g. GmbH, UG, AG) from public sources.
