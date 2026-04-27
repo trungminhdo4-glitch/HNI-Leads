@@ -69,6 +69,7 @@ class HandelsregisterCrawler:
             user_agent=self.user_agent,
             extra_http_headers={"Accept-Language": "de-DE,de;q=0.9"},
             java_script_enabled=True,
+            viewport={"width": 1280, "height": 900},
         )
         self._page = self._context.new_page()
         self._page.add_init_script(
@@ -113,7 +114,23 @@ class HandelsregisterCrawler:
             time.sleep(self.delay_seconds)
             
             # Click the link (Fuzzy match as it might be 'Erweiterte Suche' or in a menu)
-            self._page.click("text=/Erweiterte Suche/i", timeout=15000)
+            # Element kann außerhalb des Viewports sein — scroll_into_view_if_needed() zuerst
+            erw_link = self._page.locator("text=/Erweiterte Suche/i").first
+            try:
+                erw_link.scroll_into_view_if_needed(timeout=5000)
+            except Exception:
+                pass
+            try:
+                erw_link.click(timeout=10000)
+            except Exception:
+                # Fallback: JS-Klick
+                self._page.evaluate("""
+                    () => {
+                        const links = [...document.querySelectorAll('a, span, li')];
+                        const el = links.find(e => /erweiterte suche/i.test(e.textContent));
+                        if (el) el.click();
+                    }
+                """)
             self._page.wait_for_load_state("networkidle", timeout=30000)
 
             # --- COOKIE BANNER DISMISSAL ---
