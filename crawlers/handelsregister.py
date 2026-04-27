@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 class HandelsregisterCrawler:
     BASE_URL = "https://www.handelsregister.de"
-    SEARCH_URL = f"{BASE_URL}/rp_web/erweitertesuche.xhtml"
+    SEARCH_URL = f"{BASE_URL}/rp_web/erweitertesuche/welcome.xhtml"
     WELCOME_URL = f"{BASE_URL}/rp_web/welcome.xhtml"
     ROBOTS_TXT_URL = f"{BASE_URL}/robots.txt"
 
@@ -179,7 +179,17 @@ class HandelsregisterCrawler:
             
             # Navigate to search if needed
             if self._page.url != self.SEARCH_URL:
-                self._page.goto(self.SEARCH_URL, wait_until="networkidle")
+                # Suchseite erfordert Session-Navigation via Menü-Link
+                # Direkte goto() liefert 404 — PrimeFaces braucht ViewState
+                navi_link = self._page.locator("#naviForm\\:erweiterteSucheLink")
+                if navi_link.count() > 0 and navi_link.first.is_visible():
+                    navi_link.first.click()
+                    self._page.wait_for_load_state("networkidle", timeout=15000)
+                else:
+                    # Fallback: Welcome-Seite neu laden und dann navigieren
+                    self._page.goto(self.WELCOME_URL, wait_until="networkidle", timeout=30000)
+                    self._page.locator("#naviForm\\:erweiterteSucheLink").first.click()
+                    self._page.wait_for_load_state("networkidle", timeout=15000)
 
             # --- DEBUG BLOCK START ---
             # 1. Screenshot before filling
