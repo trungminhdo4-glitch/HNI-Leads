@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-from legal_osint_tracker.sources.impressum_scraper import ImpressumScraper
+from legal_osint_tracker.sources.impressum_scraper import ImpressumScraper, extract_phone_robust
 
 
 @pytest.fixture
@@ -108,4 +108,19 @@ def test_timeout_sets_failure(scraper_no_sleep: ImpressumScraper) -> None:
 def test_email_prefers_non_generic(scraper_no_sleep: ImpressumScraper) -> None:
     text = "info@test.de vertrieb@firma.de kontakt@firma.de"
     assert scraper_no_sleep._pick_email(text) == "vertrieb@firma.de"
+
+
+def test_extract_phone_robust_international_and_local() -> None:
+    assert extract_phone_robust("<div>+49 175 88 35 010</div>") and "+49" in (
+        extract_phone_robust("<div>+49 175 88 35 010</div>") or ""
+    )
+    out_local = extract_phone_robust("<p>030 / 123-456</p>")
+    assert out_local == "+49 30 123456"
+    tel_line = extract_phone_robust("<p>Tel.: +49 30 887 742 50</p>")
+    assert tel_line and "887" in tel_line.replace(" ", "")
+
+
+def test_extract_phone_robust_invalid_returns_rawish_without_crash() -> None:
+    out = extract_phone_robust("<p>Keine echte Nummer hier 12</p>")
+    assert out is None or isinstance(out, str)
 

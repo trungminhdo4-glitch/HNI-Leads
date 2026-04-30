@@ -1,0 +1,655 @@
+"""
+Discovery v3: Handelsregister → BA → Liquidität → Insolvenz → Impressum →
+Homeowner-Cross-Reference → Luxus-Score → HNIProfile → SQLite/Sheets.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import sqlite3
+import sys
+
+import requests
+from dataclasses import dataclass
+from datetime import UTC, datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+from legal_osint_tracker.config.config_loader import (
+    get_buyer_leads_db_path,
+    get_discovery_settings,
+    get_settings,
+    get_spreadsheet_id,
+)
+from legal_osint_tracker.models.entities import (
+    CompanyRecord,
+    ImpressumData,
+    InsolvenzLead,
+    LiquidityScore,
+)
+from legal_osint_tracker.crawlers.exit_crawler import ExitCrawler, ExitEvent
+from legal_osint_tracker.crawlers.foundation_crawler import FoundationCrawler
+from legal_osint_tracker.models.hni_profile import HNIProfile, merge_profiles
+from legal_osint_tracker.pipelines.ba_intent_nlp import BAIntentAnalyzer
+from legal_osint_tracker.pipelines.confidence_aggregator import ConfidenceAggregator
+from legal_osint_tracker.pipelines.cross_reference import CrossReferenceConfig, CrossReferenceMatcher
+from legal_osint_tracker.pipelines.homeowner_adapter import HomeownerAdapter
+from legal_osint_tracker.pipelines.liquidity_scorer import LiquidityScorer
+from legal_osint_tracker.pipelines.hinweis_generator import HinweisGenerator
+from legal_osint_tracker.pipelines.luxury_scorer import LuxuryScorer
+from legal_osint_tracker.pipelines.olf_classifier import OLFClassifier
+from legal_osint_tracker.pipelines.olf_export import OLFExporter
+from legal_osint_tracker.sqlite_schema import ensure_buyer_leads_hni_profile_columns, ensure_insolvenz_leads_table
+from legal_osint_tracker.sources.bundesanzeiger_client import BundesanzeigerClient
+from legal_osint_tracker.sources.handelsregister_client import HandelsregisterClient
+from legal_osint_tracker.sources.impressum_scraper import ImpressumScraper, extract_phone_robust
+from legal_osint_tracker.sources.northdata_client import NorthDataClient
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class DiscoveryV3Config:
+    """Einstellungen der Discovery-Pipeline (Tests / CLI)."""
+
+    schlagwort: str
+    homeowner_file: Path | None
+    min_score: float
+    max_results: int
+    skip_insolvenz: bool
+    dry_run: bool
+    output: str
+    bundesland: str
+    ba_page_limit: int
+    skip_impressum: bool
+    include_exits: bool
+    include_foundations: bool
+    include_northdata: bool
+    skip_enrichment: bool
+    min_confidence: float
+    debug_scores: bool
+
+
+def _emit_score_debug(
+    firmenname: str,
+    n_ann: int,
+    hni: HNIProfile,
+    cfg: DiscoveryV3Config,
+) -> None:
+    if not cfg.debug_scores:
+        return
+    mx = max(float(hni.liquidity_score), float(hni.luxury_score))
+    ms_ok = mx >= float(cfg.min_score)
+    mc_ok = float(hni.confidence) >= float(cfg.min_confidence)
+    print(f"[SCORE] {firmenname}", file=sys.stderr, flush=True)
+    print(
+        f"liquidity_score : {hni.liquidity_score:.2f}  <- BA-Announcements: {n_ann}",
+        file=sys.stderr,
+        flush=True,
+    )
+    print(f"luxury_score    : {hni.luxury_score:.2f}", file=sys.stderr, flush=True)
+    print(f"ba_intent_score : {hni.ba_intent_score:.2f}", file=sys.stderr, flush=True)
+    print(f"confidence      : {hni.confidence:.2f}", file=sys.stderr, flush=True)
+    print(
+        f"Filter min_score: {cfg.min_score:.2f}  -> {'PASS' if ms_ok else 'FAIL'} (max(liq, lux) = {mx:.2f})",
+        file=sys.stderr,
+        flush=True,
+    )
+    print(
+        f"Filter min_confidence: {cfg.min_confidence:.2f}  -> {'PASS' if mc_ok else 'FAIL'}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _iter_companies(
+    company_list: list[CompanyRecord],
+) -> list[CompanyRecord] | Any:
+    """Optionale ``rich``-``track``-Hülle, sonst reine Liste."""
+    try:
+        from rich.progress import track  # type: ignore[import-not-found]
+
+        return track(company_list, description="Firmen (v3)")
+    except Exception:
+        return company_list
+
+
+def _score_to_json(score: LiquidityScore) -> str:
+    """Serialisiert Liquidity-Metadaten für die SQLite-Spalte ``liquidity_score_json``."""
+    payload = {
+        "kapitalerhoehung_detected": score.komponenten.kapitalerhoehung_detected,
+        "kapitalerhoehung_summe": score.komponenten.kapitalerhoehung_summe,
+        "gesellschafterwechsel_detected": score.komponenten.gesellschafterwechsel_detected,
+        "anzahl_meldungen_12m": score.komponenten.anzahl_meldungen_12m,
+        "letzte_aktivitaet": score.letzte_aktivitaet.isoformat() if score.letzte_aktivitaet else None,
+    }
+    return json.dumps(payload, ensure_ascii=True)
+
+
+def _insolvenz_name_set(leads: list[InsolvenzLead]) -> set[str]:
+    """Normalisiert Firmenbezeichnungen für Trefferprüfungen (lowercase, trim)."""
+    return {x.firmenname.strip().lower() for x in leads if x.firmenname and x.firmenname.strip()}
+
+
+def _profile_merge_key(p: HNIProfile) -> str:
+    """Schlüssel für Zusammenführung (HR-Register oder natürliche Person nach Name)."""
+    reg = (p.register_nr or "").strip()
+    if reg:
+        return reg
+    if p.entity_type == "natuerliche_person":
+        return f"np:{p.name.strip().lower()}"
+    return f"name:{p.name.strip().lower()}"
+
+
+def _merge_hni_by_register(profiles: list[HNIProfile]) -> list[HNIProfile]:
+    """Dedupliziert Profile mit gleichem Register oder NP-Schlüssel."""
+    m: dict[str, HNIProfile] = {}
+    for p in profiles:
+        key = _profile_merge_key(p)
+        if key in m:
+            m[key] = merge_profiles(m[key], p)
+        else:
+            m[key] = p
+    return list(m.values())
+
+
+def _exit_confidence(event: ExitEvent) -> float:
+    """Exit-spezifische Confidence (0–1)."""
+    base = 0.60
+    if (event.exit_value_eur or 0) > 100_000_000:
+        base += 0.20
+    if (event.city or "") == "Berlin":
+        base += 0.20
+    return min(1.0, base)
+
+
+def _exit_luxury_score(event: ExitEvent) -> float:
+    """Grobe Luxus-Analogie aus Exit-Volumen."""
+    return min(1.0, (event.exit_value_eur or 0) / 500_000_000.0)
+
+
+def _filter_by_min_score(profiles: list[HNIProfile], min_score: float) -> list[HNIProfile]:
+    """Behält nur Profile mit ``max(liquidity, luxury) >= min_score``."""
+    out: list[HNIProfile] = []
+    for p in profiles:
+        if max(p.liquidity_score, p.luxury_score) >= min_score:
+            out.append(p)
+    return out
+
+
+def _filter_by_confidence_floor(
+    profiles: list[HNIProfile], floor: float
+) -> list[HNIProfile]:
+    """Untere Confidence-Grenze (Signal-Noise); Schwelle aus ``settings.olf``."""
+    return [p for p in profiles if p.confidence >= float(floor)]
+
+
+def upsert_buyer_leads_v3(
+    db_path: Path,
+    company_rows: Iterable[
+        tuple[CompanyRecord, float, str, HNIProfile]
+    ],
+    *,
+    dry_run: bool,
+) -> int:
+    """Schreibt HR-Felder plus HNI-Spalten in ``buyer_leads`` (idempotent, ON CONFLICT)."""
+    now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    sql_rows: list[tuple[Any, ...]] = []
+    for company, liq, score_json, hni in company_rows:
+        lux_sig = json.dumps(hni.luxury_signals, ensure_ascii=True) if hni.luxury_signals else ""
+        insol_i = 1 if hni.insolvenz_flag else 0
+        sql_rows.append(
+            (
+                company.register_nr,
+                company.firmenname,
+                company.geschaeftsfuehrer,
+                company.rechtsform,
+                company.sitz,
+                company.registergericht,
+                liq,
+                score_json,
+                company.quelle_url,
+                now_iso,
+                now_iso,
+                company.website,
+                company.telefon,
+                company.email,
+                company.unternehmensgegenstand,
+                company.stammkapital_eur,
+                company.ansprechpartner,
+                float(hni.luxury_score),
+                lux_sig,
+                float(hni.confidence),
+                hni.entity_type,
+                insol_i,
+                hni.olf_tier,
+                float(hni.ba_intent_score),
+                hni.exit_value_eur,
+                hni.exit_event,
+                hni.company_affiliation,
+                hni.role,
+                hni.hinweis,
+                hni.entity_subtype,
+            )
+        )
+    if dry_run:
+        logger.info("Dry-run: %d Zeilen würden in buyer_leads (v3) geschrieben.", len(sql_rows))
+        return len(sql_rows)
+    with sqlite3.connect(db_path) as conn:
+        conn.executemany(
+            """
+            INSERT INTO buyer_leads (
+                register_nr, firmenname, geschaeftsfuehrer, rechtsform, sitz, registergericht,
+                liquidity_score, liquidity_score_json, quelle_url, entdeckt_am, zuletzt_aktualisiert,
+                website, telefon, email, unternehmensgegenstand, stammkapital_eur, ansprechpartner,
+                luxury_score, luxury_signals, confidence, entity_type, insolvenz_flag,
+                olf_tier, ba_intent_score,
+                exit_value_eur, exit_event, company_affiliation, role, hinweis, entity_subtype
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(register_nr) DO UPDATE SET
+                firmenname=excluded.firmenname,
+                geschaeftsfuehrer=COALESCE(excluded.geschaeftsfuehrer, buyer_leads.geschaeftsfuehrer),
+                rechtsform=excluded.rechtsform,
+                sitz=excluded.sitz,
+                registergericht=excluded.registergericht,
+                liquidity_score=excluded.liquidity_score,
+                liquidity_score_json=excluded.liquidity_score_json,
+                quelle_url=excluded.quelle_url,
+                zuletzt_aktualisiert=excluded.zuletzt_aktualisiert,
+                website=COALESCE(excluded.website, buyer_leads.website),
+                telefon=COALESCE(excluded.telefon, buyer_leads.telefon),
+                email=COALESCE(excluded.email, buyer_leads.email),
+                unternehmensgegenstand=COALESCE(excluded.unternehmensgegenstand, buyer_leads.unternehmensgegenstand),
+                stammkapital_eur=COALESCE(excluded.stammkapital_eur, buyer_leads.stammkapital_eur),
+                ansprechpartner=COALESCE(excluded.ansprechpartner, buyer_leads.ansprechpartner),
+                luxury_score=excluded.luxury_score,
+                luxury_signals=excluded.luxury_signals,
+                confidence=excluded.confidence,
+                entity_type=excluded.entity_type,
+                insolvenz_flag=excluded.insolvenz_flag,
+                olf_tier=excluded.olf_tier,
+                ba_intent_score=excluded.ba_intent_score,
+                exit_value_eur=excluded.exit_value_eur,
+                exit_event=excluded.exit_event,
+                company_affiliation=excluded.company_affiliation,
+                role=excluded.role,
+                hinweis=excluded.hinweis,
+                entity_subtype=excluded.entity_subtype
+            """,
+            sql_rows,
+        )
+        conn.commit()
+    return len(sql_rows)
+
+
+def _build_hni(
+    c: CompanyRecord,
+    liq: LiquidityScore,
+    matches: list[str],
+    hni: HNIProfile,
+) -> HNIProfile:
+    """Aktualisiert HNI-Basis; ``confidence`` setzt ausschließlich der ``ConfidenceAggregator``."""
+    sources: list[str] = ["handelsregister", "bundesanzeiger"]
+    if matches:
+        sources.append("homeowner")
+    for s in hni.sources:
+        if s and s not in sources:
+            sources.append(s)
+    return hni.model_copy(
+        update={
+            "name": c.firmenname,
+            "register_nr": c.register_nr,
+            "liquidity_score": float(liq.score),
+            "property_matches": matches,
+            "kontakt_name": hni.kontakt_name,
+            "kontakt_email": hni.kontakt_email,
+            "kontakt_telefon": hni.kontakt_telefon,
+            "sources": sorted(sources),
+        }
+    )
+
+
+def _apply_impressum(h: HNIProfile, imp: ImpressumData | None, c: CompanyRecord) -> HNIProfile:
+    """Kontaktfelder und Impressum-URL aus ``ImpressumData`` bzw. Firmendaten."""
+    if imp is None:
+        return h.model_copy(
+            update={
+                "kontakt_telefon": c.telefon or h.kontakt_telefon,
+                "kontakt_email": c.email or h.kontakt_email,
+            }
+        )
+    return h.model_copy(
+        update={
+            "kontakt_name": imp.ansprechpartner or c.geschaeftsfuehrer or h.kontakt_name,
+            "kontakt_email": imp.email or c.email or h.kontakt_email,
+            "kontakt_telefon": imp.telefon or c.telefon or h.kontakt_telefon,
+            "impressum_url": imp.impressum_url or h.impressum_url,
+        }
+    )
+
+
+def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
+    """
+    Führt die v3-Pipeline aus und liefert die (ggf. gefilterten) HNI-Profile in Memory.
+
+    Führt ggf. SQLite- und Google-Sheet-Ausgaben aus, je nach ``cfg.dry_run``/``output``.
+    """
+    from run_discovery_v2 import ensure_discovery_v2_schema  # lokal, um Zirkel zu vermeiden
+
+    db_path = get_buyer_leads_db_path()
+    if not cfg.dry_run:
+        ensure_discovery_v2_schema(db_path)
+        ensure_buyer_leads_hni_profile_columns(db_path)
+    if not cfg.skip_insolvenz and not cfg.dry_run:
+        ensure_insolvenz_leads_table(db_path)
+
+    cr_settings = (get_settings().get("cross_reference") or {}) or {}
+    hpath = str(cfg.homeowner_file.resolve()) if cfg.homeowner_file else ""
+    cr_cfg = CrossReferenceConfig(
+        homeowner_db_path=str(cr_settings.get("homeowner_db_path") or hpath or ""),
+        fuzzy_name_threshold=int(cr_settings.get("fuzzy_name_threshold", 85)),
+        score_bonus=int(cr_settings.get("score_bonus", 30)),
+    )
+    adapter = HomeownerAdapter()
+    h_listings: list = []
+    if cfg.homeowner_file and cfg.homeowner_file.is_file():
+        h_listings = adapter.load(cfg.homeowner_file)
+    l_dicts = adapter.to_property_match_input(h_listings) if h_listings else None
+    cr = CrossReferenceMatcher(cr_cfg, listings=l_dicts)
+
+    hr = HandelsregisterClient()
+    ba = BundesanzeigerClient(page_limit=cfg.ba_page_limit)
+    sc_liq = LiquidityScorer()
+    lux = LuxuryScorer()
+    insol_leads: list[InsolvenzLead] = []
+    insol_set: set[str] = set()
+    if not cfg.skip_insolvenz:
+        from legal_osint_tracker.sources.insolvenz_client import InsolvenzClient
+        from run_discovery_v2 import upsert_insolvenz_leads
+
+        insol_leads = InsolvenzClient().get_recent_berlin()
+        if not cfg.dry_run and insol_leads:
+            upsert_insolvenz_leads(db_path, insol_leads, dry_run=False)
+        insol_set = _insolvenz_name_set(insol_leads)
+
+    enrich = not cfg.skip_enrichment
+    impress: ImpressumScraper | None = (
+        ImpressumScraper() if (enrich and not cfg.skip_impressum) else None
+    )
+    company_list = hr.search_companies(
+        cfg.schlagwort,
+        bundesland=cfg.bundesland,
+        max_results=cfg.max_results,
+    )
+    all_raw = " ".join(x.raw_text for x in h_listings) if h_listings else ""
+
+    out_profiles: list[HNIProfile] = []
+    to_db: list[tuple[CompanyRecord, float, str, HNIProfile]] = []
+    for c in _iter_companies(company_list):
+        d = hr.get_company_details(c.quelle_url) or {}
+        c = c.model_copy(
+            update={
+                "geschaeftsfuehrer": d.get("geschaeftsfuehrer") or c.geschaeftsfuehrer,
+                "unternehmensgegenstand": d.get("unternehmensgegenstand")
+                or c.unternehmensgegenstand,
+                "stammkapital_eur": d.get("stammkapital_eur")
+                if d.get("stammkapital_eur") is not None
+                else c.stammkapital_eur,
+            }
+        )
+        announcements = ba.get_reports(c.firmenname)
+        ba_blob = " ".join(f"{(a.volltext_snippet or '')} {a.kategorie}" for a in announcements)
+        intent = BAIntentAnalyzer().analyze(ba_blob, c.firmenname)
+        liq = sc_liq.score(c, announcements)
+        in_ins = (c.firmenname or "").strip().lower() in insol_set
+
+        hni0 = HNIProfile(
+            entity_type="juristische_person",
+            name=c.firmenname,
+            register_nr=c.register_nr,
+            liquidity_score=float(liq.score),
+            insolvenz_flag=in_ins,
+            liquidity_source="bundesanzeiger",
+            has_ma_listing=False,
+        )
+        imp: ImpressumData | None = None
+        c2: CompanyRecord = c
+        if impress is not None:
+            imp = impress.find_and_scrape(c.firmenname, c.website)
+            u: dict[str, str | None] = {}
+            if imp.telefon:
+                u["telefon"] = imp.telefon
+            if imp.email:
+                u["email"] = imp.email
+            if imp.ansprechpartner:
+                u["ansprechpartner"] = imp.ansprechpartner
+            if imp.website and not c.website:
+                u["website"] = imp.website
+            c2 = c.model_copy(update=u) if u else c
+        hni0 = _apply_impressum(hni0, imp, c2)
+
+        matches: list[str] = []
+        gfn = c2.geschaeftsfuehrer or c2.firmenname
+        for hl in h_listings:
+            if cr.match_person(gfn, f"{hl.address_raw or ''} {hl.bezirk or ''}", hl.kontakt_telefon or ""):
+                if hl.url:
+                    matches.append(hl.url)
+
+        listing_lux = f"{c2.sitz or ''} {all_raw}".strip()
+        company_addr = f"{c2.sitz or ''} {(c2.unternehmensgegenstand or '')}".strip()
+        hni0 = lux.score(hni0, listing_lux, company_address=company_addr)
+        hni0 = _build_hni(c2, liq, matches, hni0)
+        hni0 = hni0.model_copy(update={"ba_intent_score": float(intent.intent_score)})
+        if intent.intent_score > 0.3:
+            hni0 = hni0.model_copy(
+                update={"sources": list(dict.fromkeys([*hni0.sources, "ba_intent"]))}
+            )
+        hni0 = ConfidenceAggregator().aggregate(hni0, intent)
+        _emit_score_debug(c2.firmenname, len(announcements), hni0, cfg)
+        s_json = _score_to_json(liq)
+        out_profiles.append(hni0)
+        to_db.append((c2, liq.score, s_json, hni0))
+
+    combined: list[HNIProfile] = list(out_profiles)
+    if cfg.include_exits:
+        for event in ExitCrawler().fetch(max_items=100):
+            founders = event.founders or [event.company_name]
+            for founder in founders:
+                tel_e = ""
+                if enrich and event.article_url.startswith("http"):
+                    try:
+                        r = requests.get(
+                            event.article_url,
+                            timeout=18,
+                            headers={
+                                "User-Agent": "LegalOSINT-ExitEnrich/1.0",
+                            },
+                        )
+                        if r.ok:
+                            tel_e = extract_phone_robust(r.text) or ""
+                    except Exception:
+                        tel_e = ""
+                exp = HNIProfile(
+                    entity_type="natuerliche_person",
+                    entity_subtype="HNWI",
+                    name=founder,
+                    company_affiliation=event.company_name,
+                    exit_value_eur=event.exit_value_eur,
+                    exit_event=f"{event.exit_type}: {event.acquirer or 'unbekannt'}",
+                    role="Gründer",
+                    sources=[event.article_url],
+                    luxury_score=_exit_luxury_score(event),
+                    confidence=_exit_confidence(event),
+                    kontakt_telefon=tel_e or None,
+                )
+                combined.append(exp)
+    if cfg.include_foundations:
+        for fc in FoundationCrawler().fetch():
+            combined.append(
+                HNIProfile(
+                    entity_type="natuerliche_person",
+                    entity_subtype="HNWI/Stiftung",
+                    name=fc.name,
+                    role=fc.role,
+                    company_affiliation=fc.organization,
+                    kontakt_telefon=fc.kontakt_telefon,
+                    sources=[fc.source_url],
+                    confidence=0.50,
+                    luxury_score=0.30,
+                )
+            )
+    merged = _merge_hni_by_register(combined)
+    hg = HinweisGenerator()
+    with_hinweis = [p.model_copy(update={"hinweis": hg.generate(p)}) for p in merged]
+    if cfg.include_northdata and enrich:
+        nd = NorthDataClient()
+        for p in with_hinweis:
+            if p.entity_type != "juristische_person":
+                continue
+            _ = nd.search(p.name)
+
+    min_f = _filter_by_min_score(with_hinweis, cfg.min_score)
+    min_f2 = _filter_by_confidence_floor(min_f, float(cfg.min_confidence))
+    tw = OLFClassifier().classify_batch(min_f2)
+    final = [x[0] for x in tw]
+    if cfg.dry_run:
+        for p in final:
+            tier = p.olf_tier or "—"
+            typ = HinweisGenerator.get_typ(p)
+            tel = p.kontakt_telefon or ""
+            htxt = (p.hinweis or "").replace("\n", " ")[:120]
+            print(
+                f"[{tier}] {p.name} | {typ} | Confidence: {p.confidence:.2f} | Tel: {tel} | Hinweis: {htxt}",
+                file=sys.stderr,
+                flush=True,
+            )
+        return final
+    out_sql = cfg.output in ("sqlite", "both", "all")
+    out_sh = cfg.output in ("sheets", "both", "all")
+    out_olf = cfg.output in ("olf", "all")
+    if out_sql:
+        ensure_buyer_leads_hni_profile_columns(db_path)
+        to_write: list[tuple[CompanyRecord, float, str, HNIProfile]] = []
+        if final:
+            final_keys = {_profile_merge_key(p) for p in final}
+            for row in to_db:
+                mk = _profile_merge_key(row[3])
+                if mk not in final_keys:
+                    continue
+                p_hni = next((p for p in final if _profile_merge_key(p) == mk), row[3])
+                to_write.append((row[0], row[1], row[2], p_hni))
+            for p in final:
+                if p.entity_type != "natuerliche_person":
+                    continue
+                mk = _profile_merge_key(p)
+                if any(_profile_merge_key(row[3]) == mk for row in to_db):
+                    continue
+                reg = (p.register_nr or "").strip() or (
+                    "NP-" + hashlib.sha256(f"{p.name}|{p.sources}".encode()).hexdigest()[:26]
+                )
+                stub = CompanyRecord(
+                    firmenname=p.name,
+                    register_nr=reg,
+                    rechtsform="",
+                    sitz="",
+                    registergericht="",
+                    status="unbekannt",
+                    letzte_eintragung_datum=None,
+                    quelle_url=(p.sources[0] if p.sources else "https://placeholder.invalid/np"),
+                    abfrage_timestamp=datetime.now(UTC),
+                )
+                pj = p.model_copy(update={"register_nr": reg})
+                to_write.append((stub, 0.0, "{}", pj))
+        upsert_buyer_leads_v3(db_path, to_write, dry_run=False)
+    if out_sh:
+        gsh = get_settings().get("google_sheets") or {}
+        sheet = str(
+            (gsh.get("leads_worksheet") or (get_settings().get("sheets") or {}).get("leads_tab") or "Leads")
+        )
+        if sheet:
+            from export_to_sheets import run_export
+
+            _ = run_export(
+                sheet,
+                float(cfg.min_score),
+                update_only=False,
+                configure_logging=False,
+            )
+    if out_olf:
+        sid = get_spreadsheet_id()
+        if sid:
+            OLFExporter().export(tw, str(sid))
+        else:
+            logger.warning("OLF-Export: keine Spreadsheet-ID — OLF-Tab übersprungen.")
+    return final
+
+
+def _parse() -> DiscoveryV3Config:
+    p = argparse.ArgumentParser(description="Discovery v3: HR+BA+Luxus+HNI → DB/Sheet")
+    ddef = get_discovery_settings()
+    p.add_argument("--schlagwort", required=True)
+    p.add_argument("--homeowner-file", type=Path, default=None, help="CSV/JSONL Homeowner-Scraper-Output")
+    p.add_argument("--min-score", type=float, default=float(ddef["default_min_score"]))
+    p.add_argument(
+        "--min-confidence",
+        type=float,
+        default=float(ddef["default_min_confidence"]),
+        help="Untere Grenze für Confidence vor OLF (aus settings discovery.*)",
+    )
+    p.add_argument(
+        "--debug-scores",
+        action="store_true",
+        help="Stderr: [SCORE]-Blöcke je Firma (Kalibrierung)",
+    )
+    p.add_argument("--max-results", type=int, default=50)
+    p.add_argument("--skip-insolvenz", action="store_true")
+    p.add_argument("--skip-impressum", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument(
+        "--output",
+        choices=("sqlite", "sheets", "both", "olf", "all"),
+        default="both",
+    )
+    p.add_argument("--bundesland", default="Berlin")
+    p.add_argument("--ba-page-limit", type=int, default=1)
+    p.add_argument("--include-exits", action="store_true")
+    p.add_argument("--include-foundations", action="store_true")
+    p.add_argument("--include-northdata", action="store_true")
+    p.add_argument("--skip-enrichment", action="store_true")
+    a = p.parse_args()
+    return DiscoveryV3Config(
+        schlagwort=a.schlagwort,
+        homeowner_file=Path(a.homeowner_file) if a.homeowner_file else None,
+        min_score=a.min_score,
+        max_results=a.max_results,
+        skip_insolvenz=bool(a.skip_insolvenz),
+        dry_run=bool(a.dry_run),
+        output=a.output,
+        bundesland=a.bundesland,
+        ba_page_limit=a.ba_page_limit,
+        skip_impressum=bool(a.skip_impressum),
+        include_exits=bool(a.include_exits),
+        include_foundations=bool(a.include_foundations),
+        include_northdata=bool(a.include_northdata),
+        skip_enrichment=bool(a.skip_enrichment),
+        min_confidence=float(a.min_confidence),
+        debug_scores=bool(a.debug_scores),
+    )
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    c = _parse()
+    r = run_pipeline(c)
+    if c.dry_run:
+        for p in r:
+            print(p.model_dump_json(indent=2, exclude_none=True), flush=True)
+    logger.info("Fertig: %d HNI-Profile (nach Filtern/OLF).", len(r))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

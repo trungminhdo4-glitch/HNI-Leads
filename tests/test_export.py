@@ -2,8 +2,8 @@ import pytest
 import csv
 import os
 from datetime import date, datetime, UTC
-from models.entities import CompanyRecord
-from pipelines.export import export_nodes_csv, export_edges_csv
+from legal_osint_tracker.models.entities import CompanyRecord
+from legal_osint_tracker.pipelines.export import export_edges_csv, export_nodes_csv
 
 @pytest.fixture
 def companies():

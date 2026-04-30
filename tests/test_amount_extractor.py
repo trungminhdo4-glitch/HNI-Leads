@@ -1,5 +1,5 @@
 import pytest
-from pipelines.amount_extractor import AmountExtractor
+from legal_osint_tracker.pipelines.amount_extractor import AmountExtractor
 
 @pytest.fixture
 def extractor():

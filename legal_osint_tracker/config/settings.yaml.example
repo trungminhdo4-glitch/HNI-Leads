@@ -1,0 +1,49 @@
+﻿# Kopiere nach settings.yaml und passe Werte an. Secrets nur über .env (siehe README).
+
+kuzu:
+  db_path: ./data/kuzu
+
+sources:
+  bundesanzeiger:
+    enabled: true
+    base_url: "https://www.bundesanzeiger.de"
+    search_region: "Berlin"
+    request_delay_seconds: 3
+    max_retries: 3
+  dub:
+    enabled: true
+    base_url: "https://www.dub.de"
+    min_kaufpreis: 500000
+    region: "Berlin/Brandenburg"
+    request_delay_seconds: 3
+
+scraping:
+  default_delay_seconds: 3.0
+  max_retries: 3
+  user_agent: "LegalOSINT-Research/1.0"
+
+compliance:
+  data_retention_months: 24
+  log_requests: true
+
+cross_reference:
+  homeowner_db_path: ""
+  fuzzy_name_threshold: 85
+  score_bonus: 30
+
+sheets:
+  spreadsheet_id: null
+  leads_tab: "Leads"
+  personen_tab: "Personen-Leads"
+  batch_size: 50
+  rate_limit_per_minute: 55
+
+google_sheets:
+  leads_worksheet: "Leads"
+  personen_leads_worksheet: "Personen-Leads"
+
+proxy:
+  enabled: false
+  residential_available: true
+  fallback_proxy_list: []
+  balance_hint: ""

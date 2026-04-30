@@ -1,6 +1,6 @@
 import pytest
 import requests_mock
-from pipelines.property_matcher import PropertyMatcher
+from legal_osint_tracker.pipelines.property_matcher import PropertyMatcher
 
 @pytest.fixture
 def matcher():
@@ -31,7 +31,11 @@ def test_find_matches_mocked(matcher):
     
     with requests_mock.Mocker() as m:
         m.get(url, text=mock_html)
-        matches = matcher.find_matches(["Mustermann GmbH"], bezirke=["mitte"])
+        matches = matcher.find_matches(
+            ["Mustermann GmbH"],
+            bezirke=["mitte"],
+            company_sitze=["Mitte"],
+        )
         
         assert len(matches) == 1
         assert matches[0].firmenname == "Mustermann GmbH"

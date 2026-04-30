@@ -1,7 +1,7 @@
 import pytest
 from datetime import date
-from models.entities import PressArticle
-from pipelines.press_nlp import PressNLPPipeline
+from legal_osint_tracker.models.entities import PressArticle
+from legal_osint_tracker.pipelines.press_nlp import PressNLPPipeline
 
 @pytest.fixture
 def pipeline():

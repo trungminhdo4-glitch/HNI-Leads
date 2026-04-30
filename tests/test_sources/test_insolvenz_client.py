@@ -1,15 +1,16 @@
-"""Unit-Tests InsolvenzClient (kein Netzwerk)."""
+"""Unit-Tests InsolvenzClient (kein Netzwerk, lib via Mock)."""
 
 from __future__ import annotations
 
 from datetime import date
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
 
 from legal_osint_tracker.models.entities import InsolvenzLead
 from legal_osint_tracker.sources.insolvenz_client import InsolvenzClient
+
 
 def _sample_parsed_row() -> dict:
     return {
@@ -36,9 +37,11 @@ def _sample_parsed_row() -> dict:
 def test_get_recent_berlin_empty_dataframe_logs_warning(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("WARNING")
     empty = pd.DataFrame()
+    m_scr = MagicMock(return_value=empty)
+    m_par = MagicMock()
     with patch(
-        "legal_osint_tracker.sources.insolvenz_client._invoke_insol_proc_scr",
-        return_value=empty,
+        "legal_osint_tracker.sources.insolvenz_client._get_insolvenz_lib",
+        return_value=(m_scr, m_par),
     ):
         out = InsolvenzClient().get_recent_berlin(days_back=7, register_types=["HRB"])
     assert out == []
@@ -57,15 +60,13 @@ def test_get_recent_berlin_one_lead() -> None:
     )
     parsed = pd.DataFrame([_sample_parsed_row()])
 
+    m_scr = MagicMock(return_value=raw)
+    m_par = MagicMock(return_value=parsed)
     with patch(
-        "legal_osint_tracker.sources.insolvenz_client._invoke_insol_proc_scr",
-        return_value=raw,
+        "legal_osint_tracker.sources.insolvenz_client._get_insolvenz_lib",
+        return_value=(m_scr, m_par),
     ):
-        with patch(
-            "legal_osint_tracker.sources.insolvenz_client.insol_proc_scrpar",
-            return_value=parsed,
-        ):
-            leads = InsolvenzClient().get_recent_berlin(days_back=14, register_types=["HRB"])
+        leads = InsolvenzClient().get_recent_berlin(days_back=14, register_types=["HRB"])
 
     assert len(leads) == 1
     assert isinstance(leads[0], InsolvenzLead)
@@ -85,15 +86,13 @@ def test_get_recent_berlin_missing_optional_columns_defaults() -> None:
     parsed = pd.DataFrame([row])
 
     raw = pd.DataFrame([{"url": "u", "scraped_html": "x"}])
+    m_scr = MagicMock(return_value=raw)
+    m_par = MagicMock(return_value=parsed)
     with patch(
-        "legal_osint_tracker.sources.insolvenz_client._invoke_insol_proc_scr",
-        return_value=raw,
+        "legal_osint_tracker.sources.insolvenz_client._get_insolvenz_lib",
+        return_value=(m_scr, m_par),
     ):
-        with patch(
-            "legal_osint_tracker.sources.insolvenz_client.insol_proc_scrpar",
-            return_value=parsed,
-        ):
-            leads = InsolvenzClient().get_recent_berlin(register_types=["HRA"])
+        leads = InsolvenzClient().get_recent_berlin(register_types=["HRA"])
 
     assert len(leads) == 1
     assert leads[0].firmenname == "Unbekannt"
@@ -104,13 +103,11 @@ def test_get_recent_berlin_missing_optional_columns_defaults() -> None:
 def test_insol_proc_scrpar_failure_returns_empty(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("ERROR")
     raw = pd.DataFrame([{"url": "u", "scraped_html": "bad"}])
+    m_scr = MagicMock(return_value=raw)
+    m_par = MagicMock(side_effect=ValueError("parse failed"))
     with patch(
-        "legal_osint_tracker.sources.insolvenz_client._invoke_insol_proc_scr",
-        return_value=raw,
+        "legal_osint_tracker.sources.insolvenz_client._get_insolvenz_lib",
+        return_value=(m_scr, m_par),
     ):
-        with patch(
-            "legal_osint_tracker.sources.insolvenz_client.insol_proc_scrpar",
-            side_effect=ValueError("parse failed"),
-        ):
-            out = InsolvenzClient().get_recent_berlin(register_types=["HRB"])
+        out = InsolvenzClient().get_recent_berlin(register_types=["HRB"])
     assert out == []

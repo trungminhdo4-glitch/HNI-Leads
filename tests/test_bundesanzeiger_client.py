@@ -4,7 +4,7 @@ import sys
 from contextlib import contextmanager
 from datetime import date, datetime
 from types import ModuleType
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from legal_osint_tracker.models.entities import AnnouncementRecord
 from legal_osint_tracker.sources.bundesanzeiger_client import (
@@ -83,7 +83,9 @@ def test_get_reports_maps_to_announcement_record() -> None:
     mock_inst.get_reports.assert_called_once_with("Test GmbH", page_limit=1)
 
 
-def test_get_reports_returns_empty_on_dom_style_failure() -> None:
+@patch.object(BundesanzeigerClient, "_fetch_via_http", return_value=[])
+@patch.object(BundesanzeigerClient, "_fetch_via_playwright", return_value=[])
+def test_get_reports_returns_empty_on_dom_style_failure(_mock_pw, _mock_http) -> None:
     mock_inst = MagicMock()
     mock_inst.get_reports.side_effect = AttributeError("'NoneType' object has no attribute 'find_all'")
     with _fake_deutschland_bundesanzeiger() as ba_mod:

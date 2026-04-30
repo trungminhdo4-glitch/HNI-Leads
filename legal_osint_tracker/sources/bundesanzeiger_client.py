@@ -1,5 +1,5 @@
 """
-Bundesanzeiger über PyPI-Paket ``deutschland`` (bundesAPI): keine Playwright-/CAPTCHA-Pflege hier.
+Bundesanzeiger: Level 1 ``deutschland`` → Level 2 Playwright (crawler) → Level 3 HTTP-GET.
 """
 
 from __future__ import annotations
@@ -10,9 +10,20 @@ from datetime import UTC, date, datetime
 from typing import Any, Optional
 from urllib.parse import quote_plus
 
+import requests
+from bs4 import BeautifulSoup
+
 from legal_osint_tracker.models.entities import AnnouncementRecord
 
 logger = logging.getLogger(__name__)
+
+FALLBACK_SELECTORS: tuple[str, ...] = (
+    ".result_container",
+    ".publikation_container",
+    "table.result_table td.text",
+    "div.entry",
+    "div.publication",
+)
 
 
 def extract_betrag(volltext: str) -> Optional[float]:
@@ -61,25 +72,26 @@ def _snippet(text: Optional[str], limit: int = 500) -> Optional[str]:
 
 class BundesanzeigerClient:
     """
-    Wrapper um ``deutschland.bundesanzeiger.Bundesanzeiger``:
-    Dict-Ergebnisse → ``AnnouncementRecord`` mit Keyword-Klassifikation.
+    Level 1: PyPI ``deutschland``. Level 2: Playwright ``BundesanzeigerCrawler.search_by_company``.
+    Level 3: statischer HTTP-Fallback (oft leer bei AJAX).
     """
 
     def __init__(self, *, page_limit: int = 1) -> None:
         self._page_limit = page_limit
 
     def get_reports(self, firmenname: str) -> list[AnnouncementRecord]:
+        base_url = (
+            "https://www.bundesanzeiger.de/pub/de/suche?"
+            f"fulltext={quote_plus(firmenname)}"
+        )
+        now = datetime.now(UTC)
+        out: list[AnnouncementRecord] = []
+
         try:
             from deutschland.bundesanzeiger import Bundesanzeiger
 
             ba = Bundesanzeiger()
             raw: dict[str, Any] = ba.get_reports(firmenname, page_limit=self._page_limit)
-            base_url = (
-                "https://www.bundesanzeiger.de/pub/de/suche?"
-                f"fulltext={quote_plus(firmenname)}"
-            )
-            now = datetime.now(UTC)
-            out: list[AnnouncementRecord] = []
 
             for report_id, payload in raw.items():
                 if not isinstance(payload, dict):
@@ -91,7 +103,7 @@ class BundesanzeigerClient:
 
                 kat = self._classify_by_keywords(blob)
                 betrag = extract_betrag(report_text)
-                betrag_roh = None  # optional: erste Treffer-Zeichenkette — hier nur numerischer Output
+                betrag_roh = None
 
                 dt_raw = payload.get("date")
                 pub: Optional[date] = None
@@ -104,7 +116,7 @@ class BundesanzeigerClient:
 
                 out.append(
                     AnnouncementRecord(
-                        firmen_id=report_id,
+                        firmen_id=str(report_id),
                         firmenname=company,
                         publikationsdatum=pub,
                         kategorie=kat,
@@ -116,22 +128,133 @@ class BundesanzeigerClient:
                     )
                 )
 
-            return out
-        except (AttributeError, ImportError, KeyError, TypeError) as exc:
+        except ImportError:
+            logger.error(
+                "deutschland-Package fehlt. Installieren: pip install deutschland\n"
+                "Fallback: Playwright-Crawler wird versucht."
+            )
+        except (AttributeError, KeyError, TypeError) as exc:
             logger.warning(
-                "BundesanzeigerClient: deutschland-Package fehlgeschlagen "
+                "BundesanzeigerClient: deutschland-API fehlgeschlagen "
                 "für '%s' (wahrscheinlich DOM-Änderung): %s",
                 firmenname,
                 exc,
             )
-            return []
         except Exception as exc:
             logger.error(
                 "BundesanzeigerClient: unerwarteter Fehler für '%s': %s",
                 firmenname,
                 exc,
             )
+
+        if not out:
+            pw_texts = self._fetch_via_playwright(firmenname)
+            out = self._texts_to_announcement_records(pw_texts, firmenname, base_url, now, "pw")
+        if not out:
+            http_texts = self._fetch_via_http(firmenname)
+            out = self._texts_to_announcement_records(http_texts, firmenname, base_url, now, "http-fallback")
+        if not out:
+            logger.warning(
+                "BundesanzeigerClient: keine Meldungen für '%s' (alle Quellen leer).",
+                firmenname,
+            )
+        return out
+
+    def _fetch_via_playwright(self, company_name: str) -> list[str]:
+        """
+        Level 2: Playwright-Crawler für die gerenderte BA-Suche (JavaScript).
+        Gibt Rohtext-Snippets zurück (kein festes API — siehe ``BundesanzeigerCrawler.search_by_company``).
+        """
+        try:
+            from legal_osint_tracker.crawlers.bundesanzeiger import BundesanzeigerCrawler
+            from legal_osint_tracker.config.config_loader import get_settings
+
+            s = get_settings()
+            ba = (s.get("sources") or {}).get("bundesanzeiger") or {}
+            sc = s.get("scraping") or {}
+            delay = float(ba.get("request_delay_seconds", sc.get("default_delay_seconds", 3.0)))
+            retries = int(ba.get("max_retries", sc.get("max_retries", 3)))
+            headless = bool(ba.get("playwright_headless", True))
+            raw_solve = ba.get("solve_captcha", True)
+            if isinstance(raw_solve, bool):
+                do_captcha = raw_solve
+            else:
+                do_captcha = str(raw_solve).lower() in ("1", "true", "yes", "on")
+            wmodel = (ba.get("whisper_model") or "small").strip() or "small"
+            crawler = BundesanzeigerCrawler(
+                delay_seconds=delay,
+                max_retries=retries,
+                headless=headless,
+                solve_captcha=do_captcha,
+                whisper_model=wmodel,
+            )
+            n = max(5, int(self._page_limit) * 5)
+            return crawler.search_by_company(company_name, max_results=min(n, 25))
+        except Exception as exc:
+            logger.warning("BA Playwright-Fallback fehlgeschlagen: %s", exc)
             return []
+
+    def _fetch_via_http(self, company_name: str) -> list[str]:
+        """Level 3: Direkter HTTP-Request (statisch, oft ohne AJAX-Inhalt)."""
+        url = (
+            "https://www.bundesanzeiger.de/pub/de/suchergebnis"
+            f"?fulltext={quote_plus(company_name)}&kategorie=&zeitraum="
+        )
+        session = requests.Session()
+        session.headers.update(
+            {
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/120.0.0.0 Safari/537.36"
+                ),
+                "Accept-Language": "de-DE,de;q=0.9",
+                "Accept": "text/html,application/xhtml+xml",
+            }
+        )
+        try:
+            resp = session.get(url, timeout=15)
+            resp.raise_for_status()
+            soup = BeautifulSoup(resp.text, "html.parser")
+            return self._extract_texts(soup)
+        except Exception as exc:
+            logger.warning("BA HTTP-Fallback fehlgeschlagen: %s", exc)
+            return []
+
+    def _extract_texts(self, soup: BeautifulSoup) -> list[str]:
+        for selector in FALLBACK_SELECTORS:
+            elements = soup.select(selector)
+            if elements:
+                return [e.get_text(separator=" ", strip=True) for e in elements if e.get_text(strip=True)]
+        return []
+
+    def _texts_to_announcement_records(
+        self,
+        texts: list[str],
+        firmenname: str,
+        base_url: str,
+        now: datetime,
+        id_prefix: str,
+    ) -> list[AnnouncementRecord]:
+        out: list[AnnouncementRecord] = []
+        today = date.today()
+        for i, t in enumerate(texts):
+            kat = self._classify_by_keywords(t)
+            betrag = extract_betrag(t)
+            out.append(
+                AnnouncementRecord(
+                    firmen_id=f"{id_prefix}-{i}",
+                    firmenname=firmenname,
+                    publikationsdatum=today,
+                    kategorie=kat,
+                    betrag_eur=betrag,
+                    betrag_roh=None,
+                    volltext_snippet=_snippet(t, 500),
+                    quelle_url=base_url,
+                    abfrage_timestamp=now,
+                )
+            )
+        return out
 
     def _classify_by_keywords(self, volltext: str) -> str:
         """

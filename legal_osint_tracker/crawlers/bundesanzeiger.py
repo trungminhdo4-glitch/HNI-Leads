@@ -15,6 +15,17 @@ from legal_osint_tracker.models.entities import CompanyRecord
 
 log = logging.getLogger(__name__)
 
+# Snippets aus der BA-Suchergebnis-Seite (Playwright, gerendertes DOM)
+BA_PLAYWRIGHT_SELECTORS: tuple[str, ...] = (
+    "div.result_container",
+    "div.publication_entry",
+    "td.first",
+    "div[class*='result']",
+    "div[class*='publication']",
+    "div[class*='entry']",
+    "div.row.back",
+)
+
 
 def parse_german_number(text: str) -> Optional[float]:
     """Wandelt deutsche Zahl-Strings in float (Punkte Tausender, Komma Dezimal, NBSP/Leer Tausender)."""
@@ -59,7 +70,7 @@ class BundesanzeigerCrawler(BaseScraper):
         debug: bool = False,
         use_playwright: bool = True,
         solve_captcha: bool = True,
-        whisper_model: str = "base",
+        whisper_model: str = "small",
     ) -> None:
         super().__init__(delay_seconds=delay_seconds, max_retries=max_retries, timeout_seconds=45)
         self.headless = headless
@@ -117,10 +128,28 @@ class BundesanzeigerCrawler(BaseScraper):
                 btn.first.click(timeout=8000)
                 return
 
+    @staticmethod
+    def _case_variants(solution: str) -> list[str]:
+        variants: list[str] = [solution]
+        lower = solution.lower()
+        if lower != solution:
+            variants.append(lower)
+        return variants
+
+    @staticmethod
+    def _captcha_visible(page) -> bool:
+        sol = page.locator("input[name='solution']")
+        if sol.count() == 0:
+            return False
+        try:
+            return sol.first.is_visible()
+        except Exception:
+            return sol.count() > 0
+
     def _solve_captcha_on_page(self, page) -> bool:
         """
-        Löst das BA-CAPTCHA (Sicherheitsabfrage) in der laufenden Playwright-Page.
-        1) Audio-URL + Whisper, 2) Screenshot + Tesseract, 3) max. 3 Zyklen inkl. „Zeichen ändern“.
+        Löst BA-CAPTCHA mit mehreren Transkriptionsstrategien pro CAPTCHA.
+        Erst wenn alle Strategien für ein CAPTCHA fehlschlagen, wird neu geladen.
         """
         if not self.solve_captcha:
             return True
@@ -129,27 +158,19 @@ class BundesanzeigerCrawler(BaseScraper):
             solve_image_captcha,
         )
 
-        def captcha_sichtbar() -> bool:
-            sol = page.locator("input[name='solution']")
-            if sol.count() == 0:
-                return False
-            try:
-                return sol.first.is_visible()
-            except Exception:
-                return sol.count() > 0
-
-        if not captcha_sichtbar():
+        if not self._captcha_visible(page):
             return True
 
-        max_attempts = 3
-        for attempt in range(1, max_attempts + 1):
-            if not captcha_sichtbar():
+        max_captcha_reloads = 5
+        for attempt in range(1, max_captcha_reloads + 1):
+            if not self._captcha_visible(page):
                 log.info("Kein CAPTCHA sichtbar (Schritt %d).", attempt)
                 return True
 
-            log.info("BA CAPTCHA-Versuch %d/%d", attempt, max_attempts)
+            log.info("BA CAPTCHA-Versuch %d/%d", attempt, max_captcha_reloads)
             solution = None
 
+            # Ein Audio-Download pro CAPTCHA; solve_audio_captcha probiert intern mehrere Strategien
             try:
                 audio = page.locator("a:has-text('anhören'), a:has-text('anhoeren')")
                 if audio.count() > 0:
@@ -172,7 +193,7 @@ class BundesanzeigerCrawler(BaseScraper):
             except Exception as e:
                 log.warning("BA Audio-CAPTCHA fehlgeschlagen: %s", e, exc_info=True)
 
-            if solution is None and captcha_sichtbar():
+            if solution is None:
                 try:
                     img = page.locator("img[alt='Captcha'], .captcha_wrapper img")
                     if img.count() > 0:
@@ -181,55 +202,78 @@ class BundesanzeigerCrawler(BaseScraper):
                 except Exception as e:
                     log.warning("BA Bild-CAPTCHA fehlgeschlagen: %s", e)
 
-            if not solution and captcha_sichtbar():
-                log.warning("Keine CAPTCHA-Lösung; neues Captcha (Zeichen ändern).")
-                try:
-                    rel = page.locator("a.captcha-reload-link, a:has-text('Zeichen ändern')")
-                    if rel.count() > 0:
-                        rel.first.click(timeout=15000)
-                    page.wait_for_timeout(2500)
-                except Exception:
-                    pass
-                continue
-
             if not solution:
-                break
-
-            try:
-                page.locator("input[name='solution']").first.fill(solution, timeout=15_000)
-                page.wait_for_timeout(500)
-                sub = page.locator(
-                    "input[name='confirm-button'], input[type='submit'][value='OK'], "
-                    "button:has-text('OK')"
-                )
-                sub.first.click(timeout=15_000)
-            except Exception as e:
-                log.error("BA CAPTCHA-Submit fehlgeschlagen: %s", e)
+                log.warning("Keine CAPTCHA-Lösung; neues CAPTCHA wird geladen.")
+                self._reload_captcha(page)
                 continue
 
+            for variant in self._case_variants(solution):
+                if self._submit_captcha_solution(page, variant):
+                    return True
+                if not self._captcha_visible(page):
+                    return True
+            log.warning("Alle Varianten fehlgeschlagen (Versuch %d)", attempt)
+            self._reload_captcha(page)
+
+        log.error("BA: CAPTCHA nach %d Versuchen nicht gelöst.", max_captcha_reloads)
+        return False
+
+    @staticmethod
+    def _reload_captcha(page) -> None:
+        """Klickt 'Zeichen ändern' für ein neues CAPTCHA."""
+        try:
+            rel = page.locator("a.captcha-reload-link, a:has-text('Zeichen ändern')")
+            if rel.count() > 0:
+                rel.first.click(timeout=15000)
+            page.wait_for_timeout(2500)
+        except Exception as e:
+            log.warning("CAPTCHA-Reload fehlgeschlagen: %s", e)
+
+    @staticmethod
+    def _submit_captcha_solution(page, solution: str) -> bool:
+        """Gibt die Lösung ein, submitet und prüft Erfolg."""
+        try:
+            input_field = page.locator("input[name='solution']")
+            if input_field.count() == 0:
+                return True
+            try:
+                if not input_field.first.is_visible():
+                    return True
+            except Exception:
+                pass
+            input_field.first.fill("", timeout=15_000)
+            input_field.first.fill(solution, timeout=15_000)
+            page.wait_for_timeout(300)
+            sub = page.locator(
+                "input[name='confirm-button'], input[type='submit'][value='OK'], "
+                "button:has-text('OK')"
+            )
+            sub.first.click(timeout=15_000)
             try:
                 page.wait_for_load_state("domcontentloaded", timeout=30_000)
             except Exception:
                 pass
             page.wait_for_timeout(2500)
-
-            full_text = page.locator("body").inner_text() or ""
-            if not captcha_sichtbar():
-                if any(
-                    w in full_text
-                    for w in ("Bilanzsumme", "Eigenkapital", "Umsatzerl", "Aktiva")
-                ):
-                    log.info("BA: Kennzahlen-Text sichtbar — CAPTCHA abgeschlossen.")
-                else:
-                    log.info("BA CAPTCHA erfolgreich gelöst (Versuch %d).", attempt)
+            if input_field.count() == 0:
+                log.info("CAPTCHA erfolgreich gelöst mit: %s", solution)
                 return True
-
-            body_lower = full_text.lower()
-            if "falsch" in body_lower or "erneut" in body_lower or "korrigier" in body_lower:
-                log.warning("BA CAPTCHA wohl falsch (Versuch %d).", attempt)
-
-        log.error("BA: CAPTCHA nach %d Versuchen nicht gelöst.", max_attempts)
-        return False
+            try:
+                if not input_field.first.is_visible():
+                    log.info("CAPTCHA erfolgreich gelöst mit: %s", solution)
+                    return True
+            except Exception:
+                pass
+            full_text = page.locator("body").inner_text() or ""
+            if any(
+                w in full_text
+                for w in ("Bilanzsumme", "Eigenkapital", "Umsatzerl", "Umsatz", "Aktiva", "Passiva", "Bilanz zum")
+            ):
+                log.info("Bilanzdaten im DOM — CAPTCHA gelöst mit: %s", solution)
+                return True
+            return False
+        except Exception as e:
+            log.error("CAPTCHA-Submit Fehler: %s", e)
+            return False
 
     @staticmethod
     def _jahresabschluss_radio_id(page) -> Optional[str]:
@@ -456,7 +500,7 @@ class BundesanzeigerCrawler(BaseScraper):
                 "Jahresfehlbetrag",
             ],
         )
-        geschaeftsfuehrer_name = self._extract_geschaeftsfuehrer_name(metric_text)
+        geschaeftsfuehrer_txt = self._extract_geschaeftsfuehrer_name(metric_text)
         row = {
             "firmenname": title_txt.split(" - ")[0].strip()[:200] or "Unbekannt",
             "sitz": "Berlin" if "berlin" in text.lower() else "",
@@ -468,7 +512,7 @@ class BundesanzeigerCrawler(BaseScraper):
             "geschaeftsjahr": year_m.group(1) if year_m else "",
             "veroeffentlichungsdatum": pub_date,
             "quelle_url": quelle_url,
-            "geschaeftsfuehrer_name": geschaeftsfuehrer_name,
+            "geschaeftsfuehrer": geschaeftsfuehrer_txt,
         }
         if self.debug and not any(row.get(k) for k in ("bilanzsumme", "eigenkapital", "umsatz")):
             log.info(
@@ -495,7 +539,7 @@ class BundesanzeigerCrawler(BaseScraper):
             gewinn_verlust_eur=row.get("gewinn_verlust"),
             geschaeftsjahr=row.get("geschaeftsjahr") or None,
             veroeffentlichungsdatum=row.get("veroeffentlichungsdatum"),
-            geschaeftsfuehrer_name=((row.get("geschaeftsfuehrer_name") or "").strip() or None),
+            geschaeftsfuehrer=((row.get("geschaeftsfuehrer") or "").strip() or None),
         )
 
     @staticmethod
@@ -616,16 +660,40 @@ class BundesanzeigerCrawler(BaseScraper):
                             (u, "")
                             for u in self._extract_result_links(html, list_url)
                         ]
-                    for idx, (link, firm_hint) in enumerate(entries):
+                    pub_urls = [u for (u, _hint) in entries]
+                    log.info("BA: %d Publikations-URLs gesammelt", len(pub_urls))
+                    for link, firm_hint in entries:
                         if link in seen_urls:
                             continue
                         seen_urls.add(link)
                         self._throttle()
                         detail_html = ""
                         try:
-                            anchor = page.locator("a[href*='panel-publication~link']").nth(idx)
-                            anchor.wait_for(state="visible", timeout=15000)
-                            anchor.click(timeout=15000)
+                            nav_ok = False
+                            try:
+                                page.goto(link, wait_until="domcontentloaded", timeout=25000)
+                                page.wait_for_timeout(1500)
+                                nav_ok = True
+                                log.info("BA Detail-Navigation via goto erfolgreich")
+                            except Exception as nav_err:
+                                log.warning("BA goto fehlgeschlagen (%s), fallback: zurück+klick", nav_err)
+                            if not nav_ok:
+                                page.goto(list_url, wait_until="domcontentloaded", timeout=90000)
+                                page.wait_for_timeout(1500)
+                                all_links = page.locator("a[href*='panel-publication~link']")
+                                found = False
+                                for i in range(all_links.count()):
+                                    href = all_links.nth(i).get_attribute("href")
+                                    if not href:
+                                        continue
+                                    abs_href = urljoin(list_url, href)
+                                    if abs_href == link:
+                                        all_links.nth(i).click(timeout=15000)
+                                        found = True
+                                        log.info("BA Detail-Navigation via zurück+klick erfolgreich")
+                                        break
+                                if not found:
+                                    raise RuntimeError("Ziel-Link nach Reload auf Listing nicht gefunden")
                             try:
                                 page.wait_for_load_state("networkidle", timeout=25000)
                             except Exception:
@@ -655,20 +723,12 @@ class BundesanzeigerCrawler(BaseScraper):
                         row = self._parse_detail(detail_html, link, firmenname_hint=firm_hint)
                         blob = f"{detail_html} {row.get('firmenname', '')} {row.get('sitz', '')}".lower()
                         if "berlin" not in blob:
-                            try:
-                                page.go_back(wait_until="domcontentloaded", timeout=60000)
-                                page.wait_for_timeout(1500)
-                            except Exception:
-                                page.goto(list_url, wait_until="domcontentloaded", timeout=90000)
-                                page.wait_for_timeout(1500)
-                            continue
-                        records.append(self.map_to_company_record(row))
-                        try:
-                            page.go_back(wait_until="domcontentloaded", timeout=60000)
-                            page.wait_for_timeout(1500)
-                        except Exception:
                             page.goto(list_url, wait_until="domcontentloaded", timeout=90000)
                             page.wait_for_timeout(1500)
+                            continue
+                        records.append(self.map_to_company_record(row))
+                        page.goto(list_url, wait_until="domcontentloaded", timeout=90000)
+                        page.wait_for_timeout(1500)
                     nxt = self._extract_next_page(html, list_url)
                     if not nxt:
                         break
@@ -678,6 +738,75 @@ class BundesanzeigerCrawler(BaseScraper):
             finally:
                 browser.close()
         return records
+
+    def search_by_company(self, company_name: str, max_results: int = 5) -> list[str]:
+        """
+        Volltextsuche nach Firmenname auf der BA-Suche; liefert Text-Snippets aus dem gerenderten DOM.
+        Nutzt dieselbe Playwright-Session wie der Jahresabschluss-Crawler (CAPTCHA-Lösung falls nötig).
+        """
+        q = (company_name or "").strip()
+        if not q:
+            return []
+        if not self.use_playwright:
+            return []
+        html = ""
+        list_url = self.SUCHE_URL
+        try:
+            with sync_playwright() as p:
+                browser = self.launch_browser(p, headless=self.headless)
+                try:
+                    page = browser.new_page()
+                    page.goto(self.SUCHE_URL, wait_until="domcontentloaded", timeout=90000)
+                    self._dismiss_cookie_banner(page)
+                    page.wait_for_timeout(600)
+                    page.wait_for_selector('input[name="fulltext"]', state="visible", timeout=30000)
+                    ft = page.locator('input[name="fulltext"]').first
+                    ft.fill("", timeout=5000)
+                    ft.fill(q[:500], timeout=15000)
+                    try:
+                        page.get_by_role("button", name="Suchen", exact=False).first.click(timeout=15000)
+                    except Exception:
+                        ft.press("Enter")
+                    page.wait_for_timeout(2000)
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=25000)
+                    except Exception:
+                        pass
+                    if not self._solve_captcha_on_page(page):
+                        log.warning("BA search_by_company: CAPTCHA für %s nicht gelöst", q[:80])
+                    page.wait_for_timeout(1200)
+                    html = page.content()
+                    list_url = page.url
+                finally:
+                    browser.close()
+        except Exception as e:
+            log.warning("BA Playwright search_by_company fehlgeschlagen: %s", e)
+            return []
+
+        soup = BeautifulSoup(html, "html.parser")
+        texts: list[str] = []
+        for sel in BA_PLAYWRIGHT_SELECTORS:
+            for el in soup.select(sel):
+                t = el.get_text(separator=" ", strip=True)
+                if t and len(t) > 15:
+                    texts.append(t[:1200])
+                    if len(texts) >= max_results:
+                        return texts[:max_results]
+        if not texts:
+            entries = self._extract_publication_entries(html, list_url)
+            for _u, hint in entries:
+                if hint:
+                    texts.append(hint)
+                if len(texts) >= max_results:
+                    break
+        if not texts:
+            for u in self._extract_result_links(html, list_url)[:max_results]:
+                texts.append(f"Bundesanzeiger Publikation {u}")
+        if not texts:
+            blob = soup.get_text(" ", strip=True)
+            if blob:
+                texts.append(blob[:2000])
+        return texts[:max_results]
 
     def crawl_berlin_financial_reports(self, max_pages: int = 3) -> list[CompanyRecord]:
         if not self.use_playwright:
@@ -699,7 +828,7 @@ def run(max_pages: int = 2) -> list[CompanyRecord]:
         do_captcha = raw_solve
     else:
         do_captcha = str(raw_solve).lower() in ("1", "true", "yes", "on")
-    wmodel = (ba.get("whisper_model") or "base").strip() or "base"
+    wmodel = (ba.get("whisper_model") or "small").strip() or "small"
     crawler = BundesanzeigerCrawler(
         delay_seconds=delay,
         max_retries=retries,

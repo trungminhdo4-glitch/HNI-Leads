@@ -12,11 +12,47 @@ import time
 from typing import Optional
 from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
 
+import phonenumbers
 import requests
 from bs4 import BeautifulSoup
+from phonenumbers import PhoneNumberFormat
+
 from legal_osint_tracker.models.entities import ImpressumData
 
 logger = logging.getLogger(__name__)
+
+PHONE_PATTERNS: list[str] = [
+    r"\+49[\s\-]?[\d\s\-]{8,}",
+    r"0[\d]{2,4}[\s\/\-]*[\d\s\/\-]{4,}",
+    r"Tel\.?:?\s*[\+\d][\d\s\-\/]{7,}",
+    r"Telefon:?\s*[\+\d][\d\s\-\/]{7,}",
+    r"Fon:?\s*[\+\d][\d\s\-\/]{7,}",
+]
+
+
+def extract_phone_robust(html: str) -> Optional[str]:
+    """Extrahiert und normalisiert eine Telefonnummer aus HTML (phonenumbers, Region DE)."""
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+    text = soup.get_text("\n", strip=True)
+    fallback: Optional[str] = None
+    for pat in PHONE_PATTERNS:
+        for m in re.finditer(pat, text, flags=re.IGNORECASE):
+            raw = m.group(0).strip()
+            if len(raw) < 6:
+                continue
+            cleaned = re.sub(r"\s+", " ", raw).strip()
+            try:
+                n = phonenumbers.parse(cleaned, "DE")
+                if phonenumbers.is_possible_number(n):
+                    return phonenumbers.format_number(n, PhoneNumberFormat.INTERNATIONAL)
+            except Exception:
+                pass
+            digits = re.sub(r"[^\d+]", "", cleaned)
+            if len(digits) >= 8:
+                fallback = cleaned[:45]
+    return fallback
 
 REQUEST_TIMEOUT_SEC = 8
 REQUEST_PAUSE_SEC = 1.0
@@ -183,7 +219,7 @@ class ImpressumScraper:
         for tag in soup(["script", "style", "noscript"]):
             tag.decompose()
         text = soup.get_text("\n", strip=True)
-        tel = self._pick_telefon(text)
+        tel = extract_phone_robust(html) or self._pick_telefon(text)
         mail = self._pick_email(text)
         ap = self._ansprechpartner(text)
         return tel, mail, ap

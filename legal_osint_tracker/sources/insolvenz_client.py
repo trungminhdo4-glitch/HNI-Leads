@@ -11,16 +11,29 @@ import logging
 import re
 import warnings
 from datetime import date, datetime, timedelta
-from typing import List, Optional
+from typing import Any, Callable, List, Optional, Tuple
 
 import pandas as pd
 import requests
 
-from InsolvencyAnnouncementsGer import insol_proc_scr, insol_proc_scrpar
-
 from legal_osint_tracker.models.entities import InsolvenzLead
 
 logger = logging.getLogger(__name__)
+
+
+def _get_insolvenz_lib() -> Tuple[Callable[..., Any], Callable[..., Any]]:
+    """
+    Lädt ``insol_proc_scr`` / ``insol_proc_scrpar`` erst bei Bedarf
+    (Tests können die Funktion patchen, ohne die echte lib zu installieren).
+    """
+    try:
+        from InsolvencyAnnouncementsGer import insol_proc_scr, insol_proc_scrpar
+    except ImportError as e:
+        raise ImportError(
+            "InsolvencyAnnouncementsGer not installed. "
+            "Run: pip install InsolvencyAnnouncementsGer"
+        ) from e
+    return insol_proc_scr, insol_proc_scrpar
 
 
 def _invoke_insol_proc_scr(**kwargs: object):
@@ -30,6 +43,7 @@ def _invoke_insol_proc_scr(**kwargs: object):
     orig_get = requests.get
 
     def try_call() -> object:
+        insol_proc_scr, _ = _get_insolvenz_lib()
         return insol_proc_scr(**kwargs)
 
     try:
@@ -234,6 +248,7 @@ class InsolvenzClient:
 
         parsed: Optional[pd.DataFrame] = None
         try:
+            _, insol_proc_scrpar = _get_insolvenz_lib()
             parsed = insol_proc_scrpar(combined)
         except Exception:
             logger.exception(

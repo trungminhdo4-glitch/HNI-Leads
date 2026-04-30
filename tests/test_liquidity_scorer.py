@@ -1,7 +1,7 @@
 import pytest
 from datetime import date, datetime, timedelta, UTC
-from models.entities import CompanyRecord, AnnouncementRecord
-from pipelines.liquidity_scorer import LiquidityScorer
+from legal_osint_tracker.models.entities import AnnouncementRecord, CompanyRecord
+from legal_osint_tracker.pipelines.liquidity_scorer import LiquidityScorer
 
 @pytest.fixture
 def scorer():
@@ -23,9 +23,61 @@ def company():
 
 def test_score_zero_announcements(scorer, company):
     score_res = scorer.score(company, [])
-    assert score_res.score == 0.0
+    assert score_res.score == 0.15
     assert score_res.komponenten.anzahl_meldungen_12m == 0
     assert not score_res.komponenten.kapitalerhoehung_detected
+
+
+def test_score_empty_ba_holding_gmbh_cap(scorer):
+    c = CompanyRecord(
+        firmenname="Akazienberg Holding GmbH",
+        register_nr="HRB 1",
+        rechtsform="GmbH",
+        sitz="Berlin",
+        registergericht="Charlottenburg",
+        status="aktiv",
+        letzte_eintragung_datum=date(2024, 1, 1),
+        quelle_url="http://test.com",
+        abfrage_timestamp=datetime.now(UTC),
+    )
+    score_res = scorer.score(c, [])
+    assert score_res.score == 0.25
+
+
+def test_score_empty_ba_deleted_company(scorer, company):
+    c = company.model_copy(update={"status": "geloescht"})
+    score_res = scorer.score(c, [])
+    assert score_res.score == 0.05
+
+
+def test_score_excludes_ug(scorer):
+    c = CompanyRecord(
+        firmenname="X Holding UG (haftungsbeschränkt)",
+        register_nr="HRB 1",
+        rechtsform="UG (haftungsbeschränkt)",
+        sitz="Berlin",
+        registergericht="Charlottenburg",
+        status="aktiv",
+        letzte_eintragung_datum=date(2024, 1, 1),
+        quelle_url="http://test.com",
+        abfrage_timestamp=datetime.now(UTC),
+    )
+    assert scorer.score(c, []).score == 0.0
+
+
+def test_score_ag_not_excluded(scorer):
+    c = CompanyRecord(
+        firmenname="Y AG",
+        register_nr="HRB 2",
+        rechtsform="AG",
+        sitz="Berlin",
+        registergericht="Frankfurt",
+        status="aktiv",
+        letzte_eintragung_datum=date(2024, 1, 1),
+        quelle_url="http://test.com",
+        abfrage_timestamp=datetime.now(UTC),
+    )
+    assert scorer.score(c, []).score == 0.05
 
 def test_score_high_liquidity_event(scorer, company):
     # One capital increase announcement

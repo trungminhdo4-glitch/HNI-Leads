@@ -1,0 +1,39 @@
+﻿Suchseite geladen: https://www.bundesanzeiger.de/pub/de/suche?0
+Cookie-Banner geschlossen
+Nach Suche: https://www.bundesanzeiger.de/pub/de/suchen2?3
+Gefundene Publikations-Links: 0
+Fallback - Links in Tabelle: 0
+
+Result-Links: 20
+  [0] A#: 'Jahresabschluss zum Gesch├ñftsjahr vom 01.01.2021 bis zum 31.12.2021' ÔåÆ https://www.bundesanzeiger.de/pub/de/suchen2?3-1.-search~table~panel-rows-0-search~table~row~panel-publication~link
+  [1] A#: 'Jahresabschluss zum Gesch├ñftsjahr vom 01.01.2019 bis zum 31.12.2019' ÔåÆ https://www.bundesanzeiger.de/pub/de/suchen2?3-1.-search~table~panel-rows-1-search~table~row~panel-publication~link
+  [2] A#: 'Jahresabschluss zum Gesch├ñftsjahr vom 01.01.2021 bis zum 31.12.2021' ÔåÆ https://www.bundesanzeiger.de/pub/de/suchen2?3-1.-search~table~panel-rows-2-search~table~row~panel-publication~link
+  [3] A#: 'Jahresabschluss zum Gesch├ñftsjahr vom 01.01.2021 bis zum 31.12.2021' ÔåÆ https://www.bundesanzeiger.de/pub/de/suchen2?3-1.-search~table~panel-rows-3-search~table~row~panel-publication~link
+  [4] A#: 'Jahresabschluss zum Gesch├ñftsjahr vom 01.01.2021 bis zum 31.12.2021' ÔåÆ https://www.bundesanzeiger.de/pub/de/suchen2?3-1.-search~table~panel-rows-4-search~table~row~panel-publication~link
+
+Klicke Link [0]...
+URL vorher:  https://www.bundesanzeiger.de/pub/de/suchen2?3
+URL nachher: https://www.bundesanzeiger.de/pub/de/suchergebnis?4
+URL ge├ñndert: True
+
+Modals/Overlays/Detail-Container: 3
+  [0] class='result_pager_detail publication-nav' visible=True text_len=61
+  [1] class='container result_container global-search detail-view' visible=True text_len=206
+  [2] class='modal fade' visible=False text_len=12
+
+=== Suche nach Finanzdaten-Keywords im DOM ===
+  [NO]  'Bilanzsumme' NICHT im DOM
+  [NO]  'Eigenkapital' NICHT im DOM
+  [NO]  'Umsatzerl├Âse' NICHT im DOM
+  [YES] 'Jahresabschluss' gefunden: ...chnungslegung/ Finanzberichte Jahresabschluss zum Gesch├ñftsjahr vom 01.01.2021 bis zum 31.12.20...
+  [NO]  'Aktiva' NICHT im DOM
+  [NO]  'Passiva' NICHT im DOM
+  [NO]  'Gewinn' NICHT im DOM
+  [NO]  'Verlust' NICHT im DOM
+  [NO]  'Gesch├ñftsf├╝hrer' NICHT im DOM
+  [NO]  'Bilanz zum' NICHT im DOM
+  [NO]  'Gewinn- und Verlustrechnung' NICHT im DOM
+
+DOM nach Klick gespeichert: scripts/debug_ba_after_click.html (25270 bytes)
+
+=== Gro├ƒe sichtbare Container (>500 Zeichen) ===

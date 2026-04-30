@@ -1,12 +1,27 @@
-﻿# Secrets
+# Secrets
 config/settings.yaml
+legal_osint_tracker/config/settings.yaml
+legal_osint_tracker/config/*service*.json
+legal_osint_tracker/config/banded-earth*.json
 *.env
 .env
+credentials.json
+
+# Local SQLite / dumps (never commit working DBs)
+*.db
+buyer_leads.db
+data/kuzu/
+
+# Pipeline / debug artifacts (local only)
+run_v3_output.txt
+ba_debug.html
 
 # Python
 .venv/
 __pycache__/
+pycache/
 *.pyc
+.coverage
 *.pyo
 .pytest_cache/
 *.egg-info/

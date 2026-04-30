@@ -1,0 +1,155 @@
+INFO:crawlers.handelsregister:Starting Playwright browser...
+INFO:crawlers.handelsregister:Initializing session logic via menu navigation...
+ERROR:crawlers.handelsregister:Session init failed: Page.click: Timeout 15000ms exceeded.
+Call log:
+  - waiting for locator("text=/Erweiterte Suche/i")
+    - locator resolved to 2 elements. Proceeding with the first one: <span class="ui-menuitem-text">Erweiterte Suche</span>
+  - attempting click action
+    2 × waiting for element to be visible, enabled and stable
+      - element is visible, enabled and stable
+      - scrolling into view if needed
+      - done scrolling
+      - element is outside of the viewport
+    - retrying click action
+    - waiting 20ms
+    2 × waiting for element to be visible, enabled and stable
+      - element is visible, enabled and stable
+      - scrolling into view if needed
+      - done scrolling
+      - element is outside of the viewport
+    - retrying click action
+      - waiting 100ms
+    29 × waiting for element to be visible, enabled and stable
+       - element is visible, enabled and stable
+       - scrolling into view if needed
+       - done scrolling
+       - element is outside of the viewport
+     - retrying click action
+       - waiting 500ms
+
+INFO:crawlers.handelsregister:Initializing session logic via menu navigation...
+ERROR:crawlers.handelsregister:Session init failed: Page.click: Timeout 15000ms exceeded.
+Call log:
+  - waiting for locator("text=/Erweiterte Suche/i")
+    - locator resolved to 2 elements. Proceeding with the first one: <span class="ui-menuitem-text">Erweiterte Suche</span>
+  - attempting click action
+    2 × waiting for element to be visible, enabled and stable
+      - element is visible, enabled and stable
+      - scrolling into view if needed
+      - done scrolling
+      - element is outside of the viewport
+    - retrying click action
+    - waiting 20ms
+    2 × waiting for element to be visible, enabled and stable
+      - element is visible, enabled and stable
+      - scrolling into view if needed
+      - done scrolling
+      - element is outside of the viewport
+    - retrying click action
+      - waiting 100ms
+    29 × waiting for element to be visible, enabled and stable
+       - element is visible, enabled and stable
+       - scrolling into view if needed
+       - done scrolling
+       - element is outside of the viewport
+     - retrying click action
+       - waiting 500ms
+
+INFO:crawlers.handelsregister:Searching for 'Berliner Volksbank'...
+ERROR:crawlers.handelsregister:Search failed: Locator.fill: Timeout 30000ms exceeded.
+Call log:
+  - waiting for locator("[id=\"form:schlagwoerter\"]")
+
+INFO:crawlers.handelsregister:Starting Playwright browser...
+INFO:crawlers.handelsregister:Initializing session logic via menu navigation...
+ERROR:crawlers.handelsregister:Session init failed: Page.click: Timeout 15000ms exceeded.
+Call log:
+  - waiting for locator("text=/Erweiterte Suche/i")
+    - locator resolved to 2 elements. Proceeding with the first one: <span class="ui-menuitem-text">Erweiterte Suche</span>
+  - attempting click action
+    2 × waiting for element to be visible, enabled and stable
+      - element is visible, enabled and stable
+      - scrolling into view if needed
+      - done scrolling
+      - element is outside of the viewport
+    - retrying click action
+    - waiting 20ms
+    2 × waiting for element to be visible, enabled and stable
+      - element is visible, enabled and stable
+      - scrolling into view if needed
+      - done scrolling
+      - element is outside of the viewport
+    - retrying click action
+      - waiting 100ms
+    29 × waiting for element to be visible, enabled and stable
+       - element is visible, enabled and stable
+       - scrolling into view if needed
+       - done scrolling
+       - element is outside of the viewport
+     - retrying click action
+       - waiting 500ms
+
+INFO:crawlers.handelsregister:Initializing session logic via menu navigation...
+ERROR:crawlers.handelsregister:Session init failed: Page.click: Timeout 15000ms exceeded.
+Call log:
+  - waiting for locator("text=/Erweiterte Suche/i")
+    - locator resolved to 2 elements. Proceeding with the first one: <span class="ui-menuitem-text">Erweiterte Suche</span>
+  - attempting click action
+    2 × waiting for element to be visible, enabled and stable
+      - element is visible, enabled and stable
+      - scrolling into view if needed
+      - done scrolling
+      - element is outside of the viewport
+    - retrying click action
+    - waiting 20ms
+    2 × waiting for element to be visible, enabled and stable
+      - element is visible, enabled and stable
+      - scrolling into view if needed
+      - done scrolling
+      - element is outside of the viewport
+    - retrying click action
+      - waiting 100ms
+    29 × waiting for element to be visible, enabled and stable
+       - element is visible, enabled and stable
+       - scrolling into view if needed
+       - done scrolling
+       - element is outside of the viewport
+     - retrying click action
+       - waiting 500ms
+
+INFO:crawlers.handelsregister:Searching for 'Berliner Volksbank'...
+ERROR:crawlers.handelsregister:Search failed: Locator.fill: Timeout 30000ms exceeded.
+Call log:
+  - waiting for locator("[id=\"form:schlagwoerter\"]")
+
+INFO:crawlers.rss_reader:Fetching RSS feed: https://www.finance-magazin.de/feed/
+INFO:crawlers.rss_reader:Fetching RSS feed: https://www.unternehmeredition.de/feed/
+
+=== Test 1: Handelsregister ===
+Berliner Volksbank: 0 Treffer
+
+=== Test 1b: Handelsregister (Debug-Screenshots) ===
+Berliner Volksbank (Debug): 0 Treffer
+
+=== Test 2: Bundesanzeiger ===
+FAIL: No module named 'spacy'
+
+=== Test 3: RSS Feeds ===
+Artikel: 1
+  -> Score 0.30 | Hydratec Industries verkauft Mobility-Sparte von Helvoet an 
+
+=== Summary ===
+{
+  "handelsregister": {
+    "treffer": 0,
+    "register_nrs": []
+  },
+  "handelsregister_debug": {
+    "treffer": 0,
+    "register_nrs": [],
+    "rows": [],
+    "error": null
+  },
+  "bundesanzeiger": "FAIL: No module named 'spacy'",
+  "rss": 1
+}
