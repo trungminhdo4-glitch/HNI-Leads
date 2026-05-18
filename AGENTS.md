@@ -167,6 +167,34 @@ python run_impressum_backfill.py --all --real-time-sheet --limit 50
 | OLF_POOL | 2 | — |
 | DB total | 50 | 3 |
 
+## Palantir Features (v3.5)
+
+### Graph-DB Netzwerkanalyse (`--enable-graph --graph-depth 2`)
+- `pipelines/company_graph.py`: CompanyGraph mit Kùzu-Backend
+  - `add_company_node()`: Firmen-Knoten mit Geschäftsführer-Daten
+  - `add_common_gf()`: Person→Company (IST_GESCHAEFTSFUEHRER)
+  - `add_gesellschafter()`: Person→Company (IST_GESELLSCHAFTER)
+  - `find_connected_companies()`: 2-Hop-Netzwerk-Traversal
+  - `find_common_gf()`: Gemeinsame Geschäftsführer zwischen 2 Firmen
+  - `suggest_related_hnis()`: Alle HNIs im Umkreis (max_depth=2)
+  - `extract_and_add_gf()`: Regex-basierte GF-Extraktion aus HR-Text
+
+### Negativ-News Scanner (`--include-negative-news`)
+- `crawlers/negative_news.py`: RSS-basierter Risiko-Indikator
+  - 5 Quellen: Handelsblatt, Süddeutsche, Tagesspiegel, Google News
+  - 20 Risiko-Keywords (Insolvenz, Klage, Skandal, ...)
+  - `company_risk_score()`: Aggregierter Risiko-Score (0.0–1.0)
+  - 1h Cache, 3s Rate-Limit, kein Playwright
+
+### CLI Erweiterungen
+```powershell
+python run_discovery_v3.py --schlagwort "Immobilien" \
+  --enable-graph --graph-depth 2 \
+  --include-negative-news \
+  --include-baukultur --include-lobbyregister --include-startup-monitor \
+  --real-time-sheet
+```
+
 ### Fix 1: Dry-Run + Real-Time-Sheet = ValueError
 - `run_discovery_v3.py::_parse()`: `--dry-run` + `--real-time-sheet` kombiniert wirft `ValueError`.
 - Sheet-Upsert nur wenn `not cfg.dry_run`.
