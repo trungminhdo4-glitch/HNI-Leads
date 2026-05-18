@@ -200,3 +200,48 @@ python run_impressum_backfill.py --all --real-time-sheet --limit 50
 - `_iter_companies(company_list, processed_set)`: Filtert bereits verarbeitete Firmen vor tqdm.
 - Bei `--resume`: tqdm zeigt nur verbleibende Firmen (nicht Gesamtzahl).
 
+## Low-Compute Sources (v3.1)
+
+### Q1: Bundesstiftung Baukultur (`--include-baukultur`)
+- Crawler: `crawlers/baukultur_crawler.py`
+- Static HTML, 1 Request/Tag. Kein JS/Playwright.
+- Extrahiert: Bauprojekte >10M EUR, beteiligte Firmen (Bauherr, Architekt, Investoren)
+- Methode: `fetch_projects() → list[BauprojektRecord]`
+
+### Q4: Lobbyregister Bundestag (`--include-lobbyregister`)
+- Crawler: `crawlers/lobbyregister_crawler.py`
+- Keine Subscription. API/HTML-Suche.
+- Extrahiert: Interessenbereiche (Immobilien, Bau, Finanzen...)
+- Methode: `search(company_name) → list[LobbyRecord]`
+
+### Q5: Startup Monitor (`--include-startup-monitor`)
+- Crawler: `crawlers/startup_monitor_crawler.py`
+- Static JSON/HTML, 1h Cache. Berlin-Filter.
+- Extrahiert: Finanzierungsrunden, Bewertung, Berlin-Bezug
+- Methode: `search(company_name) → list[StartupRecord]`
+
+### SQLite Indexes (Virgin Error 4)
+- `idx_telefon`, `idx_register_nr`, `idx_firmenname`, `idx_olf_tier`
+- Automatisch via `sqlite_schema.py::ensure_buyer_leads_hni_profile_columns()`
+
+### Neue DB-Spalten
+- `impressum_url`: Impressum-URL des Leads
+- `northdata_shareholders`: NorthData Gesellschafter (JSON)
+- `lobby_interests`: Lobbyregister Interessen (JSON)
+- `baukultur_involved`: Baukultur-Projektbeteiligung (0/1)
+
+## Quellen-Übersicht
+
+| Quelle | Flag | Typ | Compute | API-Key |
+|---|---|---|---|---|
+| Handelsregister | (default) | register | mechanize | — |
+| Bundesanzeiger | (default) | financial | deutschland/Playwright | — |
+| Impressum | (default) | contact | requests | — |
+| Insolvenz | (default) | insolvency | insolvenz_paket | — |
+| Exits | `--include-exits` | RSS | feedparser | — |
+| Foundations | `--include-foundations` | static | requests | — |
+| NorthData | `--include-northdata` | graph | requests | ja |
+| **Baukultur** | `--include-baukultur` | static | requests (1/Tag) | — |
+| **Lobbyregister** | `--include-lobbyregister` | API | requests | — |
+| **StartupMonitor** | `--include-startup-monitor` | static | requests (1h) | — |
+
