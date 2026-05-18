@@ -76,6 +76,19 @@ logger = logging.getLogger(__name__)
 
 _REPO_ROOT = Path(__file__).resolve().parent
 
+
+def _compute_hni_trust(hni: HNIProfile, is_asset: int = 0) -> int:
+    """HNI Trust Score 0-100: Liquiditaet(30) + Luxus(25) + UBO(20) + Asset(15) + Risiko-Invers(10)."""
+    trust = (
+        float(hni.liquidity_score) * 30
+        + float(hni.luxury_score) * 25
+        + (1 if hni.confidence > 0.1 else 0) * 20
+        + (is_asset * 15)
+        + ((1.0 - float(hni.risk_score)) * 10)
+    )
+    return min(100, max(0, int(trust)))
+
+
 # Singleton-Helper für wiederholte Nutzung im Pipeline-Loop
 _NEWS_CRAWLER: Optional[NegativeNewsCrawler] = None
 _COMPANY_GRAPH: Any = None
@@ -340,6 +353,7 @@ def upsert_buyer_leads_v3(
                 is_nat,
                 is_asset,
                 0,
+                _compute_hni_trust(hni, is_asset),
             )
         )
     if dry_run:
@@ -358,8 +372,8 @@ def upsert_buyer_leads_v3(
                 luxury_score, luxury_signals, confidence, entity_type, insolvenz_flag,
                 olf_tier, ba_intent_score,
                 exit_value_eur, exit_event, company_affiliation, role, hinweis, entity_subtype, risk_score,
-                is_natural_person, asset_holding_company, luxury_buyer_signal
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                is_natural_person, asset_holding_company, luxury_buyer_signal, hni_trust_score
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(register_nr) DO UPDATE SET
                 firmenname=excluded.firmenname,
                 geschaeftsfuehrer=COALESCE(excluded.geschaeftsfuehrer, buyer_leads.geschaeftsfuehrer),
@@ -393,7 +407,8 @@ def upsert_buyer_leads_v3(
                 risk_score=COALESCE(excluded.risk_score, buyer_leads.risk_score),
                 is_natural_person=excluded.is_natural_person,
                 asset_holding_company=excluded.asset_holding_company,
-                luxury_buyer_signal=excluded.luxury_buyer_signal
+                luxury_buyer_signal=excluded.luxury_buyer_signal,
+                hni_trust_score=excluded.hni_trust_score
             """,
             sql_rows,
         )
