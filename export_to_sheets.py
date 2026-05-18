@@ -145,7 +145,9 @@ def _retry_update(
     ws: gspread.Worksheet, range_str: str, values: list[list[Any]]
 ) -> None:
     default_sheet_rate_limiter.wait_if_needed()
-    _wrap_sheet_call(ws.update)(range_str, values, value_input_option="USER_ENTERED")
+    _wrap_sheet_call(ws.update)(
+        values=values, range_name=range_str, value_input_option="USER_ENTERED"
+    )
 
 
 @retry(
@@ -156,7 +158,7 @@ def _retry_update(
 )
 def _retry_append_rows(ws: gspread.Worksheet, rows: list[list[Any]]) -> None:
     default_sheet_rate_limiter.wait_if_needed()
-    _wrap_sheet_call(ws.append_rows)(rows, value_input_option="USER_ENTERED")
+    _wrap_sheet_call(ws.append_rows)(values=rows, value_input_option="USER_ENTERED")
 
 
 @retry(
@@ -431,7 +433,7 @@ def _ensure_credentials() -> None:
 
 
 def _open_or_create_worksheet(sheet_name: str) -> gspread.Worksheet:
-    gc = gspread.service_account(filename=str(CREDENTIALS_FILE))
+    gc = get_sheets_client()
     spreadsheet = gc.open(sheet_name)
     try:
         worksheet = spreadsheet.worksheet("Leads")
