@@ -790,12 +790,17 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
         if sheet:
             from export_to_sheets import run_export
 
-            _ = run_export(
-                sheet,
-                float(cfg.min_score),
-                update_only=False,
-                configure_logging=False,
-            )
+            try:
+                _ = run_export(
+                    sheet,
+                    float(cfg.min_score),
+                    update_only=False,
+                    configure_logging=False,
+                )
+            except Exception:
+                logger.warning(
+                    "Legacy-Export fehlgeschlagen (Sheet-Name statt ID?) — Chad-Export uebernimmt."
+                )
         # Chad Backup: Alle finalen HNIs ins neue Sheet-Format schreiben.
         sid = get_spreadsheet_id()
         if sid and final and cfg.sheet_title:

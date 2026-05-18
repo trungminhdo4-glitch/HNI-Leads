@@ -434,7 +434,10 @@ def _ensure_credentials() -> None:
 
 def _open_or_create_worksheet(sheet_name: str) -> gspread.Worksheet:
     gc = get_sheets_client()
-    spreadsheet = gc.open(sheet_name)
+    sid = get_spreadsheet_id()
+    if not sid:
+        raise RuntimeError("Keine Spreadsheet-ID konfiguriert.")
+    spreadsheet = _retry_open_by_key(gc, str(sid))
     try:
         worksheet = spreadsheet.worksheet("Leads")
     except gspread.WorksheetNotFound:
