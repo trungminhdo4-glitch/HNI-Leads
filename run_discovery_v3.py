@@ -56,6 +56,7 @@ from legal_osint_tracker.sources.handelsregister_client import HandelsregisterCl
 from legal_osint_tracker.sources.impressum_scraper import (
     ImpressumScraper,
     extract_phone_robust,
+    fallback_telefon,
     impressum_for_persistence,
 )
 from legal_osint_tracker.sources.northdata_client import NorthDataClient
@@ -622,6 +623,13 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 u["website"] = imp.website
             c2 = c.model_copy(update=u) if u else c
         hni0 = _apply_impressum(hni0, imp, c2)
+
+        # Telefon-Fallback: Gelbe Seiten, Telefonbuch, Firmenwissen
+        if not (c2.telefon or "").strip():
+            fb = fallback_telefon(str(c2.firmenname), str(c2.sitz or ""))
+            if fb:
+                c2 = c2.model_copy(update={"telefon": fb})
+                hni0 = hni0.model_copy(update={"kontakt_telefon": fb})
 
         matches: list[str] = []
         gfn = c2.geschaeftsfuehrer or c2.firmenname

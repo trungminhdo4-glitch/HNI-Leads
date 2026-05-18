@@ -402,3 +402,74 @@ class ImpressumScraper:
             scrape_erfolgreich=True,
             fehler=None,
         )
+
+
+# ---------------------------------------------------------------------------
+# Telefon-Fallback: Gelbe Seiten, Das Telefonbuch, Firmenwissen
+# ---------------------------------------------------------------------------
+_FALLBACK_SOURCES = (
+    (
+        "gelbeseiten",
+        "https://www.gelbeseiten.de/Suche/{query}",
+        "https://www.gelbeseiten.de",
+    ),
+    (
+        "dastelefonbuch",
+        "https://www.dastelefonbuch.de/Suche/{query}",
+        "https://www.dastelefonbuch.de",
+    ),
+    (
+        "firmenwissen",
+        "https://www.firmenwissen.de/az/firmeneintrag/search.html?searchterm={query}",
+        "https://www.firmenwissen.de",
+    ),
+)
+
+_FALLBACK_TIMEOUT = 20
+_FALLBACK_DELAY = 3.0
+_fallback_session: Optional[requests.Session] = None
+
+
+def fallback_telefon(firmenname: str, sitz: str = "") -> str:
+    """Durchsucht Gelbe Seiten / Telefonbuch / Firmenwissen nach Telefonnummer.
+    Gibt erste gefundene gueltige deutsche Nummer zurueck, sonst ''.
+    """
+    global _fallback_session
+    import urllib.parse
+
+    query = urllib.parse.quote_plus(f"{firmenname} {sitz}".strip())
+    if not query:
+        return ""
+    if _fallback_session is None:
+        _fallback_session = requests.Session()
+        _fallback_session.headers.update(
+            {
+                "User-Agent": "Mozilla/5.0 (compatible; HNI-PhoneBackfill/1.0)",
+                "Accept-Language": "de-DE,de;q=0.9",
+                "Accept": "text/html,application/xhtml+xml",
+            }
+        )
+
+    for source_name, url_tpl, _referer in _FALLBACK_SOURCES:
+        try:
+            url = url_tpl.format(query=query)
+            resp = _fallback_session.get(
+                url, timeout=_FALLBACK_TIMEOUT, allow_redirects=True
+            )
+            if resp.status_code != 200:
+                continue
+            phone = extract_phone_robust(resp.text)
+            if phone:
+                logger.info(
+                    "Telefon-Fallback [%s]: %s gefunden fuer %s",
+                    source_name,
+                    phone,
+                    firmenname,
+                )
+                return phone
+        except Exception:
+            logger.debug(
+                "Telefon-Fallback [%s] fehlgeschlagen fuer %s", source_name, firmenname
+            )
+        time.sleep(_FALLBACK_DELAY)
+    return ""
