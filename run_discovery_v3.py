@@ -77,13 +77,17 @@ logger = logging.getLogger(__name__)
 _REPO_ROOT = Path(__file__).resolve().parent
 
 
-def _compute_hni_trust(hni: HNIProfile, is_asset: int = 0) -> int:
-    """HNI Trust Score 0-100: Liquiditaet(30) + Luxus(25) + UBO(20) + Asset(15) + Risiko-Invers(10)."""
+def _compute_hni_trust(
+    hni: HNIProfile, is_asset: int = 0, is_nat: int = 0, ubo_count: int = 0
+) -> int:
+    """HNI Trust Score 0-100: Liquiditaet(25) + Luxus(20) + UBO(20) + NaturalPerson(15) + Asset(10) + Risk-Inv(10)."""
+    ubo_bonus = min(20, ubo_count * 5)
     trust = (
-        float(hni.liquidity_score) * 30
-        + float(hni.luxury_score) * 25
-        + (1 if hni.confidence > 0.1 else 0) * 20
-        + (is_asset * 15)
+        float(hni.liquidity_score) * 25
+        + float(hni.luxury_score) * 20
+        + ubo_bonus
+        + (is_nat * 15)
+        + (is_asset * 10)
         + ((1.0 - float(hni.risk_score)) * 10)
     )
     return min(100, max(0, int(trust)))
@@ -353,7 +357,7 @@ def upsert_buyer_leads_v3(
                 is_nat,
                 is_asset,
                 0,
-                _compute_hni_trust(hni, is_asset),
+                _compute_hni_trust(hni, is_asset, is_nat, 0),
             )
         )
     if dry_run:

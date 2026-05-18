@@ -65,6 +65,11 @@ CHAD_HEADERS: list[str] = [
     "LAST_SEEN",
     "HINWEIS",
     "TYP",
+    "IS_NATURAL_PERSON",
+    "ASSET_HOLDING",
+    "LUXURY_BUYER",
+    "RISK_SCORE",
+    "TRUST_SCORE",
 ]
 
 # Kompatibilitaets-HEADERS (alte Export-API)
@@ -199,7 +204,15 @@ def _retry_add_worksheet(
 # ---------------------------------------------------------------------------
 # HNIProfile → Sheet-Row
 # ---------------------------------------------------------------------------
-def _hni_to_chad_row(p: HNIProfile, correlation_id: str = "") -> list[Any]:
+def _hni_to_chad_row(
+    p: HNIProfile,
+    correlation_id: str = "",
+    *,
+    is_natural_person: int = 0,
+    asset_holding: int = 0,
+    luxury_buyer: int = 0,
+    trust_score: int = 0,
+) -> list[Any]:
     """Konvertiert ein HNIProfile in eine Chad-Sheet-Zeile."""
     _ = correlation_id
     gen = HinweisGenerator()
@@ -216,13 +229,24 @@ def _hni_to_chad_row(p: HNIProfile, correlation_id: str = "") -> list[Any]:
         p.created_at.isoformat() if p.created_at else now_iso,
         (p.hinweis or "").strip() or gen.generate(p) or "",
         HinweisGenerator.get_typ(p),
+        is_natural_person,
+        asset_holding,
+        luxury_buyer,
+        round(float(p.risk_score), 2),
+        trust_score,
     ]
 
 
 def _sqlite_row_to_chad_row(row: dict[str, Any]) -> list[Any]:
     """SQLite buyer_leads-Zeile → Chad-Sheet-Zeile."""
     p = _sqlite_row_to_hni(row)
-    return _hni_to_chad_row(p)
+    return _hni_to_chad_row(
+        p,
+        is_natural_person=int(row.get("is_natural_person") or 0),
+        asset_holding=int(row.get("asset_holding_company") or 0),
+        luxury_buyer=int(row.get("luxury_buyer_signal") or 0),
+        trust_score=int(row.get("hni_trust_score") or 0),
+    )
 
 
 def _match_key_from_chad(row: list[Any]) -> str:
@@ -374,7 +398,7 @@ def batch_upsert_hni_to_sheet(
             added += 1
 
     for row_idx, row_data in to_update:
-        range_str = f"A{row_idx}:K{row_idx}"
+        range_str = f"A{row_idx}:P{row_idx}"
         _retry_update(ws, range_str, [row_data])
 
     if to_append:
