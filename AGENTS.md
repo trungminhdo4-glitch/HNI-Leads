@@ -143,3 +143,39 @@ pytest tests/ -v -k "test_liquidity"  # einzelne Test-Suite
 ```
 chad: <kurze Beschreibung der Änderung>
 ```
+
+## Chad Fixes v2 (2026-05-18)
+
+### Fix 1: Dry-Run + Real-Time-Sheet = ValueError
+- `run_discovery_v3.py::_parse()`: `--dry-run` + `--real-time-sheet` kombiniert wirft `ValueError`.
+- Sheet-Upsert nur wenn `not cfg.dry_run`.
+
+### Fix 2: Handelsregister Proxy Rotation bei 429
+- `_proxy_pool`: Liste aller Proxies (BrightData + fallback_proxy_list aus Config).
+- `_rotate_proxy()`: Rotiert durch Pool bei 429, loggt neuen Proxy.
+- 429-Behandlung: `_rotate_proxy()` + 120s Sleep + Retry (max 3 Rotationen).
+
+### Fix 3: Bundesanzeiger Captcha Detection + Skip
+- `_BA_CAPTCHA_KEYWORDS`: 11 Keywords (captcha, recaptcha, cloudflare, etc.).
+- `_detect_captcha(html)`: Checkt HTML auf Bot-Protection.
+- Playwright-Fetch: Nach `search_by_company()` captcha check → Warnung + leere Liste.
+- HTTP-Fetch: Vor `BeautifulSoup()` captcha check → Warnung + leere Liste.
+
+### Fix 4: Echtes UPSERT in Google Sheets (UPDATE + APPEND)
+- `_find_row_by_key(existing_rows, key)`: Sucht Zeile per NAME|COMPANY-Match.
+- `batch_upsert_hni_to_sheet()`: Baut `key→row_index` Map, UPDATED existierende Zeilen (ganze Zeile überschrieben), APPENDET neue.
+- Returns `{updated, added, skipped, total}`.
+
+### Fix 5: Schema-Validierung für Sheets-Headers
+- `verify_or_rebuild_headers(ws, expected)`: Prüft Zeile 1 gegen `CHAD_HEADERS`.
+- Abweichung → Überschreibt Header-Zeile.
+- Baut `col_index_map` für spaltenbasierte Updates.
+
+### Fix 6: Kontext in JSON-Logs (company_name, register_nr)
+- `CompanyContextAdapter(logging.LoggerAdapter)`: Injected `company` + `register_nr` in jedes Log.
+- `_JsonFormatter`: Merged `company`, `register_nr`, `correlation_id` ins JSON-Root-Objekt.
+
+### Fix 7: tqdm Progress Bar mit Resume-Support
+- `_iter_companies(company_list, processed_set)`: Filtert bereits verarbeitete Firmen vor tqdm.
+- Bei `--resume`: tqdm zeigt nur verbleibende Firmen (nicht Gesamtzahl).
+
