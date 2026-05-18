@@ -63,6 +63,8 @@ def ensure_buyer_leads_hni_profile_columns(db_path: Path | str) -> None:
             ("asset_holding_company", "INTEGER"),
             ("luxury_buyer_signal", "INTEGER"),
             ("hni_trust_score", "INTEGER"),
+            ("discovered_emails", "TEXT"),
+            ("document_authors", "TEXT"),
         ):
             if col in have:
                 continue

@@ -151,6 +151,7 @@ class DiscoveryV3Config:
     graph_depth: int
     include_ubo: bool
     include_harvest_emails: bool
+    include_extract_metadata: bool
     skip_enrichment: bool
     min_confidence: float
     debug_scores: bool
@@ -315,6 +316,8 @@ def upsert_buyer_leads_v3(
         )
         is_nat = row_data[4] if len(row_data) > 4 else 0
         is_asset = row_data[5] if len(row_data) > 5 else 0
+        discovered_emails = row_data[6] if len(row_data) > 6 else ""
+        document_authors = row_data[7] if len(row_data) > 7 else ""
         lux_sig = (
             json.dumps(hni.luxury_signals, ensure_ascii=True)
             if hni.luxury_signals
@@ -359,6 +362,8 @@ def upsert_buyer_leads_v3(
                 is_asset,
                 0,
                 _compute_hni_trust(hni, is_asset, is_nat, 0),
+                discovered_emails,
+                document_authors,
             )
         )
     if dry_run:
@@ -377,8 +382,9 @@ def upsert_buyer_leads_v3(
                 luxury_score, luxury_signals, confidence, entity_type, insolvenz_flag,
                 olf_tier, ba_intent_score,
                 exit_value_eur, exit_event, company_affiliation, role, hinweis, entity_subtype, risk_score,
-                is_natural_person, asset_holding_company, luxury_buyer_signal, hni_trust_score
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                is_natural_person, asset_holding_company, luxury_buyer_signal, hni_trust_score,
+                discovered_emails, document_authors
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(register_nr) DO UPDATE SET
                 firmenname=excluded.firmenname,
                 geschaeftsfuehrer=COALESCE(excluded.geschaeftsfuehrer, buyer_leads.geschaeftsfuehrer),
@@ -413,7 +419,9 @@ def upsert_buyer_leads_v3(
                 is_natural_person=excluded.is_natural_person,
                 asset_holding_company=excluded.asset_holding_company,
                 luxury_buyer_signal=excluded.luxury_buyer_signal,
-                hni_trust_score=excluded.hni_trust_score
+                hni_trust_score=excluded.hni_trust_score,
+                discovered_emails=COALESCE(excluded.discovered_emails, buyer_leads.discovered_emails),
+                document_authors=COALESCE(excluded.document_authors, buyer_leads.document_authors)
             """,
             sql_rows,
         )
@@ -564,7 +572,9 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
     all_raw = " ".join(x.raw_text for x in h_listings) if h_listings else ""
 
     out_profiles: list[HNIProfile] = []
-    to_db: list[tuple[CompanyRecord, float, str, HNIProfile]] = []
+    to_db: list[
+        Any
+    ] = []  # tuple[CompanyRecord, float, str, HNIProfile, int, int, str, str]
     for c in _iter_companies(company_list, processed_set=frozenset(processed_set)):
         d = hr.get_company_details(c.quelle_url) or {}
         c = c.model_copy(
@@ -731,6 +741,27 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
             except Exception:
                 logger.debug("EmailHarvester fehlgeschlagen fuer %s", c2.firmenname)
 
+        # Metagoofil: PDF-Metadaten (Autoren) von Firmenwebsite
+        document_authors = ""
+        if cfg.include_extract_metadata and not cfg.dry_run:
+            try:
+                from scripts.external.metagoofil_wrapper import MetadataExtractor
+
+                extractor = MetadataExtractor()
+                metas = extractor.extract_from_website(
+                    str(c2.website or ""), str(c2.firmenname)
+                )
+                authors = [m.author for m in metas if m.author]
+                if authors:
+                    document_authors = ", ".join(authors[:5])
+                    logger.info(
+                        "METAGOOFIL: %d Autoren fuer %s gefunden",
+                        len(authors),
+                        c2.firmenname,
+                    )
+            except Exception:
+                logger.debug("Metagoofil fehlgeschlagen fuer %s", c2.firmenname)
+
         # Palantir Enrichment: Negativ-News (Risiko) + Graph (Netzwerk)
         risk_score = 0.0
         if cfg.include_negative_news and not cfg.dry_run:
@@ -782,7 +813,18 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 )
         s_json = _score_to_json(liq)
         out_profiles.append(hni0)
-        to_db.append((c2, liq.score, s_json, hni0, is_nat, is_asset))
+        to_db.append(
+            (
+                c2,
+                liq.score,
+                s_json,
+                hni0,
+                is_nat,
+                is_asset,
+                discovered_emails,
+                document_authors,
+            )
+        )
         if not cfg.dry_run and state_path is not None:
             processed_set.add(c.register_nr)
             state_body = {
@@ -874,7 +916,9 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
     out_olf = cfg.output in ("olf", "all")
     if out_sql:
         ensure_buyer_leads_hni_profile_columns(db_path)
-        to_write: list[tuple[CompanyRecord, float, str, HNIProfile]] = []
+        to_write: list[
+            Any
+        ] = []  # tuple[CompanyRecord, float, str, HNIProfile, int, int, str, str]
         if final:
             final_keys = {_profile_merge_key(p) for p in final}
             for row in to_db:
@@ -1038,6 +1082,11 @@ def _parse() -> DiscoveryV3Config:
         action="store_true",
         help="EmailHarvester: DDG-Suche nach alternativen Firmen-E-Mails",
     )
+    p.add_argument(
+        "--extract-metadata",
+        action="store_true",
+        help="Metagoofil: PDF-Metadaten (Autoren) von Firmenwebseite extrahieren",
+    )
     p.add_argument("--skip-enrichment", action="store_true")
     p.add_argument(
         "--resume",
@@ -1077,6 +1126,7 @@ def _parse() -> DiscoveryV3Config:
         graph_depth=int(a.graph_depth),
         include_ubo=bool(a.include_ubo),
         include_harvest_emails=bool(a.harvest_emails),
+        include_extract_metadata=bool(a.extract_metadata),
         skip_enrichment=bool(a.skip_enrichment),
         min_confidence=float(a.min_confidence),
         debug_scores=bool(a.debug_scores),

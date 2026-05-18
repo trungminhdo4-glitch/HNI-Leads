@@ -70,6 +70,8 @@ CHAD_HEADERS: list[str] = [
     "LUXURY_BUYER",
     "RISK_SCORE",
     "TRUST_SCORE",
+    "DISCOVERED_EMAILS",
+    "DOCUMENT_AUTHORS",
 ]
 
 # Kompatibilitaets-HEADERS (alte Export-API)
@@ -212,6 +214,8 @@ def _hni_to_chad_row(
     asset_holding: int = 0,
     luxury_buyer: int = 0,
     trust_score: int = 0,
+    discovered_emails: str = "",
+    document_authors: str = "",
 ) -> list[Any]:
     """Konvertiert ein HNIProfile in eine Chad-Sheet-Zeile."""
     _ = correlation_id
@@ -234,6 +238,8 @@ def _hni_to_chad_row(
         luxury_buyer,
         round(float(p.risk_score), 2),
         trust_score,
+        discovered_emails,
+        document_authors,
     ]
 
 
@@ -246,6 +252,8 @@ def _sqlite_row_to_chad_row(row: dict[str, Any]) -> list[Any]:
         asset_holding=int(row.get("asset_holding_company") or 0),
         luxury_buyer=int(row.get("luxury_buyer_signal") or 0),
         trust_score=int(row.get("hni_trust_score") or 0),
+        discovered_emails=str(row.get("discovered_emails") or ""),
+        document_authors=str(row.get("document_authors") or ""),
     )
 
 
@@ -398,7 +406,7 @@ def batch_upsert_hni_to_sheet(
             added += 1
 
     for row_idx, row_data in to_update:
-        range_str = f"A{row_idx}:P{row_idx}"
+        range_str = f"A{row_idx}:R{row_idx}"
         _retry_update(ws, range_str, [row_data])
 
     if to_append:
