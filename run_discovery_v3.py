@@ -18,7 +18,7 @@ import requests
 from dataclasses import dataclass
 from datetime import UTC, datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
 
 from legal_osint_tracker.config.config_loader import (
     get_buyer_leads_db_path,
@@ -62,6 +62,10 @@ from legal_osint_tracker.sources.northdata_client import NorthDataClient
 from legal_osint_tracker.crawlers.baukultur_crawler import BaukulturCrawler
 from legal_osint_tracker.crawlers.lobbyregister_crawler import LobbyregisterCrawler
 from legal_osint_tracker.crawlers.startup_monitor_crawler import StartupMonitorCrawler
+from legal_osint_tracker.crawlers.negative_news import (
+    NegativeNewsCrawler,
+    company_risk_score,
+)
 from export_to_sheets import (
     upsert_single_hni,
     ensure_chad_sheet,
@@ -71,6 +75,38 @@ from export_to_sheets import (
 logger = logging.getLogger(__name__)
 
 _REPO_ROOT = Path(__file__).resolve().parent
+
+# Singleton-Helper für wiederholte Nutzung im Pipeline-Loop
+_NEWS_CRAWLER: Optional[NegativeNewsCrawler] = None
+_COMPANY_GRAPH: Any = None
+
+
+def _get_news_crawler() -> NegativeNewsCrawler:
+    global _NEWS_CRAWLER
+    if _NEWS_CRAWLER is None:
+        _NEWS_CRAWLER = NegativeNewsCrawler()
+    return _NEWS_CRAWLER
+
+
+def _get_company_graph():
+    from legal_osint_tracker.models.kuzu_connector import KuzuConnector
+    from legal_osint_tracker.pipelines.company_graph import CompanyGraph
+    from legal_osint_tracker.config.config_loader import get_settings
+
+    global _COMPANY_GRAPH
+    if _COMPANY_GRAPH is not None:
+        return _COMPANY_GRAPH
+
+    s = get_settings()
+    kuzu_cfg = s.get("kuzu") or {}
+    db_path = str(kuzu_cfg.get("db_path", "./data/kuzu"))
+    reset = bool(kuzu_cfg.get("reset_graph", False))
+
+    conn = KuzuConnector(db_path, reset_graph=reset)
+    conn.__enter__()
+    graph = CompanyGraph(conn)
+    _COMPANY_GRAPH = graph
+    return _COMPANY_GRAPH
 
 
 @dataclass(frozen=True)
@@ -93,6 +129,9 @@ class DiscoveryV3Config:
     include_baukultur: bool
     include_lobbyregister: bool
     include_startup_monitor: bool
+    include_negative_news: bool
+    enable_graph: bool
+    graph_depth: int
     skip_enrichment: bool
     min_confidence: float
     debug_scores: bool
@@ -558,6 +597,42 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
             )
         hni0 = ConfidenceAggregator().aggregate(hni0, intent)
         _emit_score_debug(c2.firmenname, len(announcements), hni0, cfg)
+
+        # Palantir Enrichment: Negativ-News (Risiko) + Graph (Netzwerk)
+        risk_score = 0.0
+        if cfg.include_negative_news and not cfg.dry_run:
+            try:
+                news_crawler = _get_news_crawler()
+                articles = news_crawler.fetch_for_company(c2.firmenname)
+                risk_score = company_risk_score(articles)
+                if risk_score > 0.3:
+                    logger.warning(
+                        "RISIKO: %s risk_score=%.2f (%d Artikel)",
+                        c2.firmenname,
+                        risk_score,
+                        len(articles),
+                    )
+            except Exception:
+                logger.debug("Negativ-News fehlgeschlagen fuer %s", c2.firmenname)
+
+        if cfg.enable_graph and not cfg.dry_run:
+            try:
+                graph = _get_company_graph()
+                n_gf = graph.extract_and_add_gf(
+                    {
+                        "register_nr": c2.register_nr,
+                        "geschaeftsfuehrer": c2.geschaeftsfuehrer or "",
+                    }
+                )
+                if n_gf > 0:
+                    logger.info(
+                        "Graph: %d GF-Knoten fuer %s hinzugefuegt.",
+                        n_gf,
+                        c2.firmenname,
+                    )
+            except Exception:
+                logger.debug("Graph-Add fehlgeschlagen fuer %s", c2.firmenname)
+
         # Real-Time Sheet Upsert: JEDER HNI SOFORT ins Sheet — kein verlorenes Signal.
         if cfg.real_time_sheet and not cfg.dry_run:
             try:
@@ -798,6 +873,22 @@ def _parse() -> DiscoveryV3Config:
         action="store_true",
         help="Deutscher Startup Monitor",
     )
+    p.add_argument(
+        "--include-negative-news",
+        action="store_true",
+        help="Negativ-News RSS-Scanner (Risiko-Indikator)",
+    )
+    p.add_argument(
+        "--enable-graph",
+        action="store_true",
+        help="Kùzu Graph-DB mit Netzwerkanalyse aktivieren",
+    )
+    p.add_argument(
+        "--graph-depth",
+        type=int,
+        default=2,
+        help="Graph-Traversal-Tiefe (Default: 2 Hops)",
+    )
     p.add_argument("--skip-enrichment", action="store_true")
     p.add_argument(
         "--resume",
@@ -832,6 +923,9 @@ def _parse() -> DiscoveryV3Config:
         include_baukultur=bool(a.include_baukultur),
         include_lobbyregister=bool(a.include_lobbyregister),
         include_startup_monitor=bool(a.include_startup_monitor),
+        include_negative_news=bool(a.include_negative_news),
+        enable_graph=bool(a.enable_graph),
+        graph_depth=int(a.graph_depth),
         skip_enrichment=bool(a.skip_enrichment),
         min_confidence=float(a.min_confidence),
         debug_scores=bool(a.debug_scores),
