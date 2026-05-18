@@ -132,6 +132,7 @@ class DiscoveryV3Config:
     include_negative_news: bool
     enable_graph: bool
     graph_depth: int
+    include_ubo: bool
     skip_enrichment: bool
     min_confidence: float
     debug_scores: bool
@@ -280,14 +281,22 @@ def _filter_by_confidence_floor(
 
 def upsert_buyer_leads_v3(
     db_path: Path,
-    company_rows: Iterable[tuple[CompanyRecord, float, str, HNIProfile]],
+    company_rows: Iterable[tuple[Any, ...]],
     *,
     dry_run: bool,
 ) -> int:
     """Schreibt HR-Felder plus HNI-Spalten in ``buyer_leads`` (idempotent, ON CONFLICT)."""
     now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     sql_rows: list[tuple[Any, ...]] = []
-    for company, liq, score_json, hni in company_rows:
+    for row_data in company_rows:
+        company, liq, score_json, hni = (
+            row_data[0],
+            row_data[1],
+            row_data[2],
+            row_data[3],
+        )
+        is_nat = row_data[4] if len(row_data) > 4 else 0
+        is_asset = row_data[5] if len(row_data) > 5 else 0
         lux_sig = (
             json.dumps(hni.luxury_signals, ensure_ascii=True)
             if hni.luxury_signals
@@ -328,6 +337,9 @@ def upsert_buyer_leads_v3(
                 hni.hinweis,
                 hni.entity_subtype,
                 float(hni.risk_score),
+                is_nat,
+                is_asset,
+                0,
             )
         )
     if dry_run:
@@ -345,8 +357,9 @@ def upsert_buyer_leads_v3(
                 ansprechpartner_hash,
                 luxury_score, luxury_signals, confidence, entity_type, insolvenz_flag,
                 olf_tier, ba_intent_score,
-                exit_value_eur, exit_event, company_affiliation, role, hinweis, entity_subtype, risk_score
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                exit_value_eur, exit_event, company_affiliation, role, hinweis, entity_subtype, risk_score,
+                is_natural_person, asset_holding_company, luxury_buyer_signal
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(register_nr) DO UPDATE SET
                 firmenname=excluded.firmenname,
                 geschaeftsfuehrer=COALESCE(excluded.geschaeftsfuehrer, buyer_leads.geschaeftsfuehrer),
@@ -377,7 +390,10 @@ def upsert_buyer_leads_v3(
                 role=excluded.role,
                 hinweis=excluded.hinweis,
                 entity_subtype=excluded.entity_subtype,
-                risk_score=COALESCE(excluded.risk_score, buyer_leads.risk_score)
+                risk_score=COALESCE(excluded.risk_score, buyer_leads.risk_score),
+                is_natural_person=excluded.is_natural_person,
+                asset_holding_company=excluded.asset_holding_company,
+                luxury_buyer_signal=excluded.luxury_buyer_signal
             """,
             sql_rows,
         )
@@ -600,6 +616,32 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
         hni0 = ConfidenceAggregator().aggregate(hni0, intent)
         _emit_score_debug(c2.firmenname, len(announcements), hni0, cfg)
 
+        # Person Detection: Natural person? Asset holding?
+        _NATURAL_PERSON_RE = {"GbR", "PartG", "e.K.", "Einzelunternehmen"}
+        _ASSET_HOLDING_TERMS = (
+            "vermoegensverwaltung",
+            "asset management",
+            "family office",
+            "vermögensverwaltung",
+            "holding",
+        )
+        rf = (c2.rechtsform or "").strip()
+        fn = (c2.firmenname or "").strip().lower()
+        is_nat = 1 if rf in _NATURAL_PERSON_RE or not rf else 0
+        is_asset = 1 if any(t in fn for t in _ASSET_HOLDING_TERMS) else 0
+
+        if is_nat:
+            logger.info(
+                "NATURAL PERSON: %s (%s) — HNI per Definition (persoenliche Haftung).",
+                c2.firmenname,
+                rf,
+            )
+        if is_asset:
+            logger.info(
+                "ASSET HOLDING: %s — Vermoegensverwaltende GmbH, UBO empfohlen.",
+                c2.firmenname,
+            )
+
         # Palantir Enrichment: Negativ-News (Risiko) + Graph (Netzwerk)
         risk_score = 0.0
         if cfg.include_negative_news and not cfg.dry_run:
@@ -651,7 +693,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 )
         s_json = _score_to_json(liq)
         out_profiles.append(hni0)
-        to_db.append((c2, liq.score, s_json, hni0))
+        to_db.append((c2, liq.score, s_json, hni0, is_nat, is_asset))
         if not cfg.dry_run and state_path is not None:
             processed_set.add(c.register_nr)
             state_body = {
@@ -897,6 +939,11 @@ def _parse() -> DiscoveryV3Config:
         default=2,
         help="Graph-Traversal-Tiefe (Default: 2 Hops)",
     )
+    p.add_argument(
+        "--include-ubo",
+        action="store_true",
+        help="Transparenzregister UBO-Abfrage (wirtschaftlich Berechtigte)",
+    )
     p.add_argument("--skip-enrichment", action="store_true")
     p.add_argument(
         "--resume",
@@ -934,6 +981,7 @@ def _parse() -> DiscoveryV3Config:
         include_negative_news=bool(a.include_negative_news),
         enable_graph=bool(a.enable_graph),
         graph_depth=int(a.graph_depth),
+        include_ubo=bool(a.include_ubo),
         skip_enrichment=bool(a.skip_enrichment),
         min_confidence=float(a.min_confidence),
         debug_scores=bool(a.debug_scores),

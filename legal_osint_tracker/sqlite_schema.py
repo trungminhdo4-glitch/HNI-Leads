@@ -59,6 +59,9 @@ def ensure_buyer_leads_hni_profile_columns(db_path: Path | str) -> None:
             ("baukultur_involved", "INTEGER"),
             ("risk_score", "REAL"),
             ("last_news_check", "TEXT"),
+            ("is_natural_person", "INTEGER"),
+            ("asset_holding_company", "INTEGER"),
+            ("luxury_buyer_signal", "INTEGER"),
         ):
             if col in have:
                 continue
@@ -77,3 +80,17 @@ def create_indexes(conn: sqlite3.Connection) -> None:
     )
     for stmt in indexes:
         conn.execute(stmt)
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS ubo (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_name TEXT,
+            register_nr TEXT,
+            ubo_name TEXT NOT NULL,
+            ubo_share TEXT,
+            ubo_residence_city TEXT,
+            ubo_nationality TEXT,
+            source_url TEXT,
+            found_at TEXT
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ubo_register_nr ON ubo(register_nr)")
