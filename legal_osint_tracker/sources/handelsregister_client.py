@@ -30,6 +30,8 @@ USER_AGENT = "Mozilla/5.0 (compatible; HNI-Leads-Research/1.0)"
 
 # Rate: < 60/h → mindestens 60s/60 = 1s; Vorgabe 1.5s zwischen Requests.
 RATE_DELAY_SEC = 1.5
+HR_TIMEOUT_SEC = 30
+HR_MAX_RETRIES = 3
 
 # Bundesland → Checkbox ``form:<Name>_input`` (Bezeichnung wie im Portal).
 _BUNDESLAND_LABEL: dict[str, str] = {
@@ -112,7 +114,13 @@ def _normalize_bundesland_key(name_or_code: str) -> str:
     up = raw.upper()
     if len(up) == 2 and up in _ISO_TO_STATE_NAME:
         return _ISO_TO_STATE_NAME[up]
-    low = raw.lower().replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").replace("ß", "ss")
+    low = (
+        raw.lower()
+        .replace("ä", "ae")
+        .replace("ö", "oe")
+        .replace("ü", "ue")
+        .replace("ß", "ss")
+    )
     if low in _BUNDESLAND_LABEL:
         return _BUNDESLAND_LABEL[low]
     # exakter Name wie im Portal
@@ -126,7 +134,9 @@ def _checkbox_control_name(bundesland_display: str) -> str:
     return f"form:{bundesland_display}_input"
 
 
-def _status_to_literal(raw: str) -> Literal["aktiv", "geloescht", "insolvent", "unbekannt"]:
+def _status_to_literal(
+    raw: str,
+) -> Literal["aktiv", "geloescht", "insolvent", "unbekannt"]:
     """Mappt HR-Status-Text auf CompanyRecord.status."""
     t = (raw or "").strip().lower()
     if "aktuell" in t or "active" in t:
@@ -144,8 +154,22 @@ def _register_nr_suffix(register_nr: str, bundesland: str, reg_type: str) -> str
     if not r:
         return r
     suffix_map = {
-        "Berlin": {"HRB": " B", "HRA": " B", "GsR": " B", "GnR": " B", "VR": " B", "PR": " B"},
-        "Bremen": {"HRA": " HB", "HRB": " HB", "GnR": " HB", "VR": " HB", "PR": " HB", "GsR": " HB"},
+        "Berlin": {
+            "HRB": " B",
+            "HRA": " B",
+            "GsR": " B",
+            "GnR": " B",
+            "VR": " B",
+            "PR": " B",
+        },
+        "Bremen": {
+            "HRA": " HB",
+            "HRB": " HB",
+            "GnR": " HB",
+            "VR": " HB",
+            "PR": " HB",
+            "GsR": " HB",
+        },
     }
     suff = suffix_map.get(bundesland, {}).get(reg_type.upper() if reg_type else "", "")
     if suff and not r.endswith(suff.strip()):
@@ -246,7 +270,12 @@ def _looks_like_family_name_chunk(chunk: str) -> bool:
     if first_tok in _FAMILY_TOKEN_DENY:
         return False
     # Nachname / Doppelname: Meier, von Müller, Müller-Schmidt
-    return bool(re.match(r"^(?:von\s+der\s+|von\s+|zu\s+)?[A-ZÄÖÜ][\w\-]*(?:[\s\-]+[A-ZÄÖÜ][\w\-]*)*$", s))
+    return bool(
+        re.match(
+            r"^(?:von\s+der\s+|von\s+|zu\s+)?[A-ZÄÖÜ][\w\-]*(?:[\s\-]+[A-ZÄÖÜ][\w\-]*)*$",
+            s,
+        )
+    )
 
 
 def _looks_like_given_name_chunk(chunk: str) -> bool:
@@ -453,17 +482,31 @@ def _parse_search_result_row(tr: Any, *, bundesland: str) -> Optional[dict[str, 
         return None
     head_td = rows[0].find("td")
     row_name = rows[1]
-    name_td = row_name.find("span", class_=lambda c: bool(c) and "marginLeft20" in str(c))
+    name_td = row_name.find(
+        "span", class_=lambda c: bool(c) and "marginLeft20" in str(c)
+    )
     if name_td:
         name_td = name_td.find_parent("td") or row_name.find("td")
     else:
         name_td = row_name.find("td")
     if not head_td or not name_td:
         return None
-    court_span = head_td.find("span", class_=lambda c: bool(c) and "fontWeightBold" in str(c))
-    court_block = court_span.get_text(" ", strip=True) if court_span else head_td.get_text(" ", strip=True)
-    firm_span = name_td.find("span", class_=lambda c: bool(c) and "marginLeft20" in str(c))
-    firmenname = (firm_span.get_text(" ", strip=True) if firm_span else name_td.get_text(" ", strip=True)).strip()
+    court_span = head_td.find(
+        "span", class_=lambda c: bool(c) and "fontWeightBold" in str(c)
+    )
+    court_block = (
+        court_span.get_text(" ", strip=True)
+        if court_span
+        else head_td.get_text(" ", strip=True)
+    )
+    firm_span = name_td.find(
+        "span", class_=lambda c: bool(c) and "marginLeft20" in str(c)
+    )
+    firmenname = (
+        firm_span.get_text(" ", strip=True)
+        if firm_span
+        else name_td.get_text(" ", strip=True)
+    ).strip()
     vertical = row_name.find_all(
         "span",
         class_=lambda c: bool(c) and "verticalText" in str(c),
@@ -497,7 +540,9 @@ def _parse_search_result_row(tr: Any, *, bundesland: str) -> Optional[dict[str, 
     }
 
 
-def _parse_results_table(html: str) -> tuple[list[dict[str, str]], Optional[BeautifulSoup]]:
+def _parse_results_table(
+    html: str,
+) -> tuple[list[dict[str, str]], Optional[BeautifulSoup]]:
     """
     Suchergebnis-Tabelle: ``tbody#ergebnissForm:selectedSuchErgebnisFormTable_data`` /
     Zeilen ``tr[data-ri]``.
@@ -505,7 +550,9 @@ def _parse_results_table(html: str) -> tuple[list[dict[str, str]], Optional[Beau
     soup = BeautifulSoup(html, "html.parser")
     tbody = soup.find("tbody", id="ergebnissForm:selectedSuchErgebnisFormTable_data")
     if not tbody:
-        logger.debug("Kein tbody ergebnissForm:selectedSuchErgebnisFormTable_data — Fallback role=grid")
+        logger.debug(
+            "Kein tbody ergebnissForm:selectedSuchErgebnisFormTable_data — Fallback role=grid"
+        )
         grid = soup.find("table", role="grid")
         if not grid:
             return [], soup
@@ -517,13 +564,19 @@ def _parse_results_table(html: str) -> tuple[list[dict[str, str]], Optional[Beau
         if not tr.get("data-ri"):
             continue
         bund = ""
-        inner_tbl = tr.find("table", class_=lambda c: bool(c) and "ui-panelgrid" in str(c))
+        inner_tbl = tr.find(
+            "table", class_=lambda c: bool(c) and "ui-panelgrid" in str(c)
+        )
         if inner_tbl:
             first_row = inner_tbl.find("tr")
             if first_row:
                 td0 = first_row.find("td")
                 if td0:
-                    bund = (td0.get_text(" ", strip=True).split()[0] if td0.get_text(strip=True) else "") or ""
+                    bund = (
+                        td0.get_text(" ", strip=True).split()[0]
+                        if td0.get_text(strip=True)
+                        else ""
+                    ) or ""
         parsed = _parse_search_result_row(tr, bundesland=bund or "Berlin")
         if parsed:
             out.append(parsed)
@@ -552,10 +605,14 @@ def parse_structured_register_html(html: str) -> dict[str, Any]:
     gf_blob = gf_section.group(1).strip() if gf_section else ""
 
     blob_for_extract = gf_blob
-    if blob_for_extract and not re.search(r"Gesch[aä]ftsf[uü]hrer", blob_for_extract, flags=re.IGNORECASE):
+    if blob_for_extract and not re.search(
+        r"Gesch[aä]ftsf[uü]hrer", blob_for_extract, flags=re.IGNORECASE
+    ):
         blob_for_extract = "Geschäftsführer: " + blob_for_extract.strip()
 
-    extracted_gf = _extract_geschaeftsfuehrer(blob_for_extract) if blob_for_extract else None
+    extracted_gf = (
+        _extract_geschaeftsfuehrer(blob_for_extract) if blob_for_extract else None
+    )
     if not extracted_gf:
         extracted_gf = _extract_geschaeftsfuehrer(text)
 
@@ -595,6 +652,9 @@ class HandelsregisterClient:
         self._last_search_html: str = ""
         self._last_search_url: str = ""
         self._logged_raw_search_response: bool = False
+        self._proxy: Optional[dict[str, str]] = None
+        self._retry_count: int = 0
+        self._load_proxy_config()
 
     def _new_browser(self) -> mechanize.Browser:
         br = mechanize.Browser()
@@ -607,27 +667,54 @@ class HandelsregisterClient:
         br.addheaders = [
             ("User-Agent", USER_AGENT),
             ("Accept-Language", "de-DE,de;q=0.9"),
-            ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
+            (
+                "Accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            ),
         ]
+        if self._proxy:
+            br.set_proxies(self._proxy)
         return br
 
     def _throttle(self) -> None:
         _sleep_rate_limit(self._rate_last)
 
+    def _load_proxy_config(self) -> None:
+        """Lädt Proxy-Konfiguration aus .env (BrightData)."""
+        try:
+            import os as _os
+            from legal_osint_tracker.config.proxy import load_proxy_config
+
+            pc = load_proxy_config()
+            if pc.enabled and pc.is_configured:
+                self._proxy = {
+                    "http": pc.url,
+                    "https": pc.url,
+                }
+                logger.info("HandelsregisterClient: Proxy aktiviert.")
+        except Exception:
+            self._proxy = None
+
     def _go_extended_search_form(self, br: mechanize.Browser) -> bool:
         """Startseite → naviForm → erweiterte Suche (Maske ``form``)."""
         self._throttle()
-        r = br.open(HR_ORIGIN, timeout=60)
+        r = br.open(HR_ORIGIN, timeout=HR_TIMEOUT_SEC)
         if r.code != 200:
             logger.warning("Handelsregister Startseite HTTP %s", r.code)
             return False
         self._throttle()
         br.select_form(name="naviForm")
-        br.form.new_control("hidden", "naviForm:erweiterteSucheLink", {"value": "naviForm:erweiterteSucheLink"})
+        br.form.new_control(
+            "hidden",
+            "naviForm:erweiterteSucheLink",
+            {"value": "naviForm:erweiterteSucheLink"},
+        )
         br.form.new_control("hidden", "target", {"value": "erweiterteSucheLink"})
         r2 = br.submit()
         if r2.code != 200:
-            logger.warning("Handelsregister Navigation erweiterte Suche HTTP %s", r2.code)
+            logger.warning(
+                "Handelsregister Navigation erweiterte Suche HTTP %s", r2.code
+            )
             return False
         return True
 
@@ -662,7 +749,10 @@ class HandelsregisterClient:
             try:
                 br[cb_name] = ["on"]
             except mechanize.ControlNotFoundError:
-                logger.warning("Unbekanntes Bundesland-Checkbox %s — Suche ohne Länderfilter.", cb_name)
+                logger.warning(
+                    "Unbekanntes Bundesland-Checkbox %s — Suche ohne Länderfilter.",
+                    cb_name,
+                )
             if rechtsform:
                 key = rechtsform.strip().lower()
                 rf_val = _RECHTSFORM_VALUES.get(key)
@@ -670,12 +760,32 @@ class HandelsregisterClient:
                     try:
                         br["form:rechtsform_input"] = [rf_val]
                     except Exception:
-                        logger.debug("Rechtsform-Select konnte nicht gesetzt werden", exc_info=True)
+                        logger.debug(
+                            "Rechtsform-Select konnte nicht gesetzt werden",
+                            exc_info=True,
+                        )
 
             self._throttle()
             resp = br.submit(name="form:btnSuche")
-            if resp.code != 200:
-                logger.warning("Handelsregister Suche HTTP %s — leere Liste.", resp.code)
+            resp_code = getattr(resp, "code", 0)
+            if resp_code == 429:
+                logger.warning(
+                    "Handelsregister HTTP 429 (Rate-Limit) — Schlafe 60s, rotiere Proxy."
+                )
+                self._retry_count += 1
+                if self._retry_count <= HR_MAX_RETRIES:
+                    time.sleep(60)
+                    return self.search_companies(
+                        schlagwort=schlagwort,
+                        bundesland=bundesland,
+                        rechtsform=rechtsform,
+                        max_results=max_results,
+                    )
+                return []
+            if resp_code not in (200, 0) and resp_code:
+                logger.warning(
+                    "Handelsregister Suche HTTP %s — leere Liste.", resp_code
+                )
                 return []
 
             html = resp.read().decode("utf-8", errors="replace")
@@ -731,7 +841,9 @@ class HandelsregisterClient:
                 )
             return records
         except Exception:
-            logger.exception("Handelsregister search_companies — abgebrochen (graceful)")
+            logger.exception(
+                "Handelsregister search_companies — abgebrochen (graceful)"
+            )
             return []
 
     def _si_link_id(self, row_index: int) -> Optional[str]:
@@ -741,7 +853,9 @@ class HandelsregisterClient:
         tr = soup.find("tr", {"data-ri": str(row_index)})
         if not tr:
             return None
-        for a in tr.find_all("a", class_=lambda c: bool(c) and "ui-commandlink" in str(c)):
+        for a in tr.find_all(
+            "a", class_=lambda c: bool(c) and "ui-commandlink" in str(c)
+        ):
             sp = a.find("span", class_=lambda c: bool(c) and "underlinedText" in str(c))
             if sp and sp.get_text(strip=True) == "SI":
                 return a.get("id")
@@ -816,7 +930,11 @@ class HandelsregisterClient:
                 r.addheaders = br.addheaders if br else [("User-Agent", USER_AGENT)]
                 resp = r.open(base_for_get, timeout=60)
                 if resp.code != 200:
-                    logger.warning("get_company_details GET HTTP %s für %s", resp.code, base_for_get[:120])
+                    logger.warning(
+                        "get_company_details GET HTTP %s für %s",
+                        resp.code,
+                        base_for_get[:120],
+                    )
                     return None
                 html_to_parse = resp.read().decode("utf-8", errors="replace")
             elif qflat.get("hr_row") and br:
@@ -831,8 +949,13 @@ class HandelsregisterClient:
                 parsed_dict = parse_structured_register_html(html_to_parse)
                 if any(v is not None for v in parsed_dict.values()):
                     return parsed_dict
-                if "Fehler bei der Verarbeitung" in html_to_parse or "error-message-text" in html_to_parse:
-                    logger.debug("Strukturierte Ansicht meldet Portal-Fehler — nur Platzhalter-Daten.")
+                if (
+                    "Fehler bei der Verarbeitung" in html_to_parse
+                    or "error-message-text" in html_to_parse
+                ):
+                    logger.debug(
+                        "Strukturierte Ansicht meldet Portal-Fehler — nur Platzhalter-Daten."
+                    )
 
             # Fallback: keine strukturierten Felder
             out = {

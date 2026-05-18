@@ -1,35 +1,81 @@
+"""
+Google Sheets Export — Chad Edition.
+Retry, Batch-Upsert, Auto-Create, Correlation-ID. Kein None-Telefon mehr.
+"""
+
 from __future__ import annotations
 
 import argparse
 import json
 import logging
 import os
-import sqlite3
 import sys
+import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import gspread
+from tenacity import (
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
 
-from legal_osint_tracker.config.config_loader import get_buyer_leads_db_path, get_spreadsheet_id
+from legal_osint_tracker.config.config_loader import (
+    get_buyer_leads_db_path,
+    get_settings,
+    get_spreadsheet_id,
+)
+from legal_osint_tracker.integrations.google_sheets import get_sheets_client
+from legal_osint_tracker.integrations.sheet_rate_limiter import (
+    default_sheet_rate_limiter,
+)
 from legal_osint_tracker.models.hni_profile import HNIProfile
+from legal_osint_tracker.models.lead_store import (
+    SqliteLeadStore,
+    _sqlite_row_to_hni,
+    get_lead_store,
+)
+from legal_osint_tracker.pipelines.hinweis_generator import (
+    HinweisGenerator,
+    primary_source_url,
+)
 from legal_osint_tracker.pipelines.olf_classifier import OLFTier
 from legal_osint_tracker.pipelines.olf_export import OLFExporter
-from legal_osint_tracker.sqlite_schema import ensure_buyer_leads_hni_profile_columns
 
 logger = logging.getLogger(__name__)
 
 CREDENTIALS_FILE = Path("credentials.json")
 
-HEADERS = [
+# ---------------------------------------------------------------------------
+# Chad Sheet-Spalten: Von blossem Auge lesbar. Keine versteckten Spalten.
+# ---------------------------------------------------------------------------
+CHAD_HEADERS: list[str] = [
+    "HNI_NAME",
+    "COMPANY",
+    "LIQUIDITY_SCORE",
+    "LUXURY_SCORE",
+    "CONFIDENCE",
+    "TEL",
+    "EMAIL",
+    "SOURCE_URL",
+    "LAST_SEEN",
+    "HINWEIS",
+    "TYP",
+]
+
+# Kompatibilitaets-HEADERS (alte Export-API)
+LEGACY_HEADERS: list[str] = [
     "Firmenname",
-    "Geschäftsführer",
+    "Geschaeftsfuehrer",
     "Rechtsform",
     "Sitz",
     "Registernummer",
-    "Liquiditäts-Score",
-    "Kapitalerhöhung",
+    "Liquiditaets-Score",
+    "Kapitalerhoehung",
     "Gesellschafterwechsel",
     "Meldungen 12M",
     "HR-Link",
@@ -37,42 +83,297 @@ HEADERS = [
     "Telefon",
     "Status",
     "Notizen",
-    "Letzte Aktivität",
+    "Letzte Aktivitaet",
     "Zuletzt aktualisiert",
     "E-Mail",
     "Stammkapital (EUR)",
 ]
 
+# Google Sheets Rate-Limit: 60 req/min → 1 req/sec Minimum
+_BATCH_DELAY_SECONDS: float = 1.2
+_RETRY_MAX_ATTEMPTS: int = 5
+_RETRY_MIN_WAIT: int = 2
+_RETRY_MAX_WAIT: int = 30
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Export buyer_leads.db nach Google Sheets")
-    parser.add_argument(
-        "--mode",
-        choices=("leads", "olf"),
-        default="leads",
-        help="leads: klassischer Firmen-Export; olf: OLF-HOT/WARM/POOL aus DB (Spreadsheet-ID aus Config)",
+
+# ---------------------------------------------------------------------------
+# Transient-Fehler-Marker fuer tenacity Retry
+# ---------------------------------------------------------------------------
+class _SheetTransientError(Exception):
+    """Rate-Limit, Timeout, temporaerer API-Fehler — retryable."""
+
+
+def _is_transient_sheet_error(exc: BaseException) -> bool:
+    if isinstance(exc, gspread.exceptions.APIError):
+        code = getattr(exc, "code", 0)
+        if code in (429, 500, 502, 503, 504):
+            return True
+        msg = str(exc).lower()
+        if any(
+            kw in msg for kw in ("rate", "quota", "timeout", "unavailable", "backend")
+        ):
+            return True
+    if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
+        return True
+    return False
+
+
+def _wrap_sheet_call(fn):
+    """Decorator: wandelt Sheet-Transient-Fehler in _SheetTransientError fuer tenacity."""
+
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as e:
+            if _is_transient_sheet_error(e):
+                raise _SheetTransientError(str(e)) from e
+            raise
+
+    return wrapper
+
+
+# ---------------------------------------------------------------------------
+# Retry-dekorierte Sheet-Operationen
+# ---------------------------------------------------------------------------
+@retry(
+    retry=retry_if_exception_type(_SheetTransientError),
+    stop=stop_after_attempt(_RETRY_MAX_ATTEMPTS),
+    wait=wait_exponential(multiplier=1, min=_RETRY_MIN_WAIT, max=_RETRY_MAX_WAIT),
+    reraise=True,
+)
+def _retry_update(
+    ws: gspread.Worksheet, range_str: str, values: list[list[Any]]
+) -> None:
+    default_sheet_rate_limiter.wait_if_needed()
+    _wrap_sheet_call(ws.update)(range_str, values, value_input_option="USER_ENTERED")
+
+
+@retry(
+    retry=retry_if_exception_type(_SheetTransientError),
+    stop=stop_after_attempt(_RETRY_MAX_ATTEMPTS),
+    wait=wait_exponential(multiplier=1, min=_RETRY_MIN_WAIT, max=_RETRY_MAX_WAIT),
+    reraise=True,
+)
+def _retry_append_rows(ws: gspread.Worksheet, rows: list[list[Any]]) -> None:
+    default_sheet_rate_limiter.wait_if_needed()
+    _wrap_sheet_call(ws.append_rows)(rows, value_input_option="USER_ENTERED")
+
+
+@retry(
+    retry=retry_if_exception_type(_SheetTransientError),
+    stop=stop_after_attempt(_RETRY_MAX_ATTEMPTS),
+    wait=wait_exponential(multiplier=1, min=_RETRY_MIN_WAIT, max=_RETRY_MAX_WAIT),
+    reraise=True,
+)
+def _retry_get_all_values(ws: gspread.Worksheet) -> list[list[str]]:
+    default_sheet_rate_limiter.wait_if_needed()
+    return _wrap_sheet_call(ws.get_all_values)() or []
+
+
+@retry(
+    retry=retry_if_exception_type(_SheetTransientError),
+    stop=stop_after_attempt(_RETRY_MAX_ATTEMPTS),
+    wait=wait_exponential(multiplier=1, min=_RETRY_MIN_WAIT, max=_RETRY_MAX_WAIT),
+    reraise=True,
+)
+def _retry_open_by_key(gc: gspread.Client, key: str) -> gspread.Spreadsheet:
+    default_sheet_rate_limiter.wait_if_needed()
+    return _wrap_sheet_call(gc.open_by_key)(key)
+
+
+@retry(
+    retry=retry_if_exception_type(_SheetTransientError),
+    stop=stop_after_attempt(_RETRY_MAX_ATTEMPTS),
+    wait=wait_exponential(multiplier=1, min=_RETRY_MIN_WAIT, max=_RETRY_MAX_WAIT),
+    reraise=True,
+)
+def _retry_add_worksheet(
+    sh: gspread.Spreadsheet, title: str, rows: int, cols: int
+) -> gspread.Worksheet:
+    default_sheet_rate_limiter.wait_if_needed()
+    return _wrap_sheet_call(sh.add_worksheet)(title=title, rows=rows, cols=cols)
+
+
+# ---------------------------------------------------------------------------
+# HNIProfile → Sheet-Row
+# ---------------------------------------------------------------------------
+def _hni_to_chad_row(p: HNIProfile, correlation_id: str = "") -> list[Any]:
+    """Konvertiert ein HNIProfile in eine Chad-Sheet-Zeile."""
+    _ = correlation_id
+    gen = HinweisGenerator()
+    now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    return [
+        p.name or "NO_DATA",
+        p.company_affiliation or p.name or "NO_DATA",
+        round(float(p.liquidity_score), 4),
+        round(float(p.luxury_score), 4),
+        round(float(p.confidence), 4),
+        p.kontakt_telefon or "",
+        p.kontakt_email or "",
+        primary_source_url(p),
+        p.created_at.isoformat() if p.created_at else now_iso,
+        (p.hinweis or "").strip() or gen.generate(p) or "",
+        HinweisGenerator.get_typ(p),
+    ]
+
+
+def _sqlite_row_to_chad_row(row: dict[str, Any]) -> list[Any]:
+    """SQLite buyer_leads-Zeile → Chad-Sheet-Zeile."""
+    p = _sqlite_row_to_hni(row)
+    return _hni_to_chad_row(p)
+
+
+def _match_key_from_chad(row: list[Any]) -> str:
+    """Schluessel: NAME|COMPANY (case-insensitive, stripped)."""
+    name = str(row[0] or "").strip().lower()
+    company = str(row[1] or "").strip().lower()
+    return f"{name}|{company}"
+
+
+# ---------------------------------------------------------------------------
+# Sheet-Auto-Create / Ensure
+# ---------------------------------------------------------------------------
+def ensure_chad_sheet(
+    spreadsheet_id: str | None = None,
+    sheet_title: str = "HNI_Leads",
+    *,
+    correlation_id: str | None = None,
+) -> gspread.Worksheet:
+    """
+    Stellt sicher, dass das Chad-Sheet existiert und Headers in Zeile 1 hat.
+    Gibt das Worksheet zurueck.
+    """
+    cid = correlation_id or str(uuid.uuid4())
+    sid = (spreadsheet_id or "").strip() or get_spreadsheet_id()
+    if not sid:
+        raise ValueError(
+            f"[{cid}] Keine Spreadsheet-ID konfiguriert (GOOGLE_SHEETS_SPREADSHEET_ID / google_sheets.spreadsheet_id)."
+        )
+
+    gc = get_sheets_client()
+    sh = _retry_open_by_key(gc, str(sid))
+
+    try:
+        ws = sh.worksheet(sheet_title)
+        existing = _retry_get_all_values(ws)
+        first_row = existing[0] if existing else []
+        if [str(x) for x in first_row] != CHAD_HEADERS:
+            _retry_update(ws, "A1", [CHAD_HEADERS])
+        logger.info("[%s] Sheet '%s' existiert bereits.", cid, sheet_title)
+        return ws
+    except gspread.exceptions.WorksheetNotFound:
+        ws = _retry_add_worksheet(
+            sh, title=sheet_title, rows=3000, cols=len(CHAD_HEADERS) + 2
+        )
+        _retry_update(ws, "A1", [CHAD_HEADERS])
+        logger.info(
+            "[%s] Sheet '%s' neu erstellt mit %d Headers.",
+            cid,
+            sheet_title,
+            len(CHAD_HEADERS),
+        )
+        return ws
+
+
+# ---------------------------------------------------------------------------
+# Batch Upsert (keine Einzel-Updates, alles als Batch)
+# ---------------------------------------------------------------------------
+def batch_upsert_hni_to_sheet(
+    profiles: list[HNIProfile],
+    *,
+    spreadsheet_id: str | None = None,
+    sheet_title: str = "HNI_Leads",
+    correlation_id: str | None = None,
+) -> dict[str, int]:
+    """
+    Schreibt HNI-Profile per Batch-Upsert ins Sheet.
+    Dedupliziert per NAME|COMPANY-Key.
+    Schreibt NUR neue Zeilen (keine Einzel-Zell-Updates).
+    Returns: {added, skipped, total}
+    """
+    cid = correlation_id or str(uuid.uuid4())
+
+    if not profiles:
+        logger.info("[%s] batch_upsert: 0 Profile — nichts zu tun.", cid)
+        return {"added": 0, "skipped": 0, "total": 0}
+
+    ws = ensure_chad_sheet(spreadsheet_id, sheet_title, correlation_id=cid)
+    existing = _retry_get_all_values(ws)
+
+    seen_keys: set[str] = set()
+    for row in existing[1:]:
+        key = _match_key_from_chad(row)
+        if key:
+            seen_keys.add(key)
+
+    new_rows: list[list[Any]] = []
+    skipped = 0
+    for p in profiles:
+        row = _hni_to_chad_row(p, correlation_id=cid)
+        key = _match_key_from_chad(row)
+        if key in seen_keys:
+            skipped += 1
+            continue
+        seen_keys.add(key)
+        new_rows.append(row)
+
+    if not new_rows:
+        logger.info(
+            "[%s] batch_upsert: %d gesamt, %d skippt, 0 neu.",
+            cid,
+            len(profiles),
+            skipped,
+        )
+        return {"added": 0, "skipped": skipped, "total": len(profiles)}
+
+    _retry_append_rows(ws, new_rows)
+    time.sleep(_BATCH_DELAY_SECONDS)
+
+    logger.info(
+        "[%s] batch_upsert: %d gesamt, %d skippt, %d neu geschrieben.",
+        cid,
+        len(profiles),
+        skipped,
+        len(new_rows),
     )
-    parser.add_argument(
-        "--sheet-name",
-        default="",
-        help="Name des Google-Spreadsheets (nur mode=leads)",
+    return {"added": len(new_rows), "skipped": skipped, "total": len(profiles)}
+
+
+def upsert_single_hni(
+    profile: HNIProfile,
+    *,
+    spreadsheet_id: str | None = None,
+    sheet_title: str = "HNI_Leads",
+    correlation_id: str | None = None,
+) -> bool:
+    """
+    Schreibt EIN HNI-Profil sofort ins Sheet (fuer Pipeline-Echtzeit-Upsert).
+    True = wurde geschrieben, False = bereits vorhanden (Duplikat).
+    """
+    result = batch_upsert_hni_to_sheet(
+        [profile],
+        spreadsheet_id=spreadsheet_id,
+        sheet_title=sheet_title,
+        correlation_id=correlation_id,
     )
-    parser.add_argument("--update-only", action="store_true")
-    parser.add_argument("--min-score", type=float, default=0.0)
-    args = parser.parse_args()
-    if args.mode == "leads" and not str(args.sheet_name).strip():
-        parser.error("--sheet-name ist bei --mode leads erforderlich")
-    return args
+    return result["added"] > 0
 
 
+# ---------------------------------------------------------------------------
+# Legacy-Kompatibilitaet (DEPRECATED, nur fuer existierende Aufrufer)
+# ---------------------------------------------------------------------------
 def _ensure_credentials() -> None:
     env_c = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
     if env_c and os.path.isfile(env_c):
         return
     if CREDENTIALS_FILE.exists():
         return
-    print("FEHLER: Keine Service-Account-JSON (credentials.json oder GOOGLE_APPLICATION_CREDENTIALS).")
-    print("Anleitung: https://docs.gspread.org/en/latest/oauth2.html#for-bots-using-service-account")
+    logger.error(
+        "Keine Service-Account-JSON (credentials.json oder GOOGLE_APPLICATION_CREDENTIALS)."
+    )
+    logger.error(
+        "Anleitung: https://docs.gspread.org/en/latest/oauth2.html#for-bots-using-service-account"
+    )
     sys.exit(1)
 
 
@@ -86,146 +387,25 @@ def _open_or_create_worksheet(sheet_name: str) -> gspread.Worksheet:
     return worksheet
 
 
-def _fetch_rows(min_score: float) -> list[dict[str, Any]]:
-    db_path = get_buyer_leads_db_path()
-    if not db_path.exists():
-        logger.warning("%s nicht gefunden, nichts zu exportieren.", db_path)
-        return []
-    with sqlite3.connect(db_path) as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            """
-            SELECT
-                firmenname,
-                geschaeftsfuehrer,
-                rechtsform,
-                sitz,
-                register_nr,
-                liquidity_score,
-                liquidity_score_json,
-                quelle_url,
-                entdeckt_am,
-                zuletzt_aktualisiert,
-                telefon,
-                email,
-                stammkapital_eur
-            FROM buyer_leads
-            WHERE liquidity_score >= ?
-            ORDER BY liquidity_score DESC, firmenname ASC
-            """,
-            (min_score,),
-        ).fetchall()
-    return [dict(row) for row in rows]
-
-
-def _parse_created_at(raw: str | None) -> datetime:
-    if not raw:
-        return datetime.now(timezone.utc).replace(tzinfo=None)
-    try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        return dt.replace(tzinfo=None) if dt.tzinfo else dt
-    except ValueError:
-        return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
-def _sqlite_row_to_hni(row: dict[str, Any]) -> HNIProfile:
-    """Rekonstruiert ein HNIProfile aus einer buyer_leads-Zeile (best effort)."""
-    et_raw = (row.get("entity_type") or "juristische_person") or "juristische_person"
-    et = str(et_raw).strip()
-    if et not in ("juristische_person", "natuerliche_person"):
-        et = "juristische_person"
-    sources: list[str] = []
-    qu = row.get("quelle_url")
-    if qu:
-        sources.append(str(qu))
-    insol = bool(row.get("insolvenz_flag"))
-    lux_sig_raw = row.get("luxury_signals")
-    luxury_signals: list[str] = []
-    if lux_sig_raw:
-        try:
-            parsed = json.loads(str(lux_sig_raw))
-            if isinstance(parsed, list):
-                luxury_signals = [str(x) for x in parsed]
-        except json.JSONDecodeError:
-            pass
-    return HNIProfile(
-        entity_type=et,  # type: ignore[arg-type]
-        name=str(row.get("firmenname") or ""),
-        register_nr=row.get("register_nr"),
-        liquidity_score=float(row.get("liquidity_score") or 0.0),
-        insolvenz_flag=insol,
-        kontakt_telefon=row.get("telefon"),
-        kontakt_email=row.get("email"),
-        impressum_url=str(qu) if qu else None,
-        confidence=float(row.get("confidence") or 0.0),
-        luxury_score=float(row.get("luxury_score") or 0.0),
-        luxury_signals=luxury_signals,
-        ba_intent_score=float(row.get("ba_intent_score") or 0.0),
-        olf_tier=row.get("olf_tier"),
-        exit_value_eur=row.get("exit_value_eur"),
-        exit_event=row.get("exit_event"),
-        company_affiliation=row.get("company_affiliation"),
-        role=row.get("role"),
-        hinweis=row.get("hinweis"),
-        entity_subtype=row.get("entity_subtype"),
-        sources=sources,
-        created_at=_parse_created_at(row.get("entdeckt_am")),
-    )
-
-
-def _fetch_olf_rows() -> list[dict[str, Any]]:
-    db_path = get_buyer_leads_db_path()
-    if not db_path.exists():
-        logger.warning("%s nicht gefunden, OLF-Export leer.", db_path)
-        return []
-    ensure_buyer_leads_hni_profile_columns(db_path)
-    with sqlite3.connect(db_path) as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            """
-            SELECT *
-            FROM buyer_leads
-            WHERE olf_tier IS NOT NULL AND TRIM(CAST(olf_tier AS TEXT)) != ''
-            ORDER BY COALESCE(confidence, -1.0) DESC, firmenname ASC
-            """
-        ).fetchall()
-    return [dict(row) for row in rows]
-
-
-def _tier_from_db(raw: str | None) -> OLFTier | None:
-    if not raw:
-        return None
-    s = str(raw).strip().upper()
-    try:
-        return OLFTier(s)
-    except ValueError:
-        return None
-
-
-def run_olf_export(*, configure_logging: bool = True) -> int:
-    """Exportiert alle buyer_leads mit gesetztem olf_tier in die OLF-Worksheets."""
-    if configure_logging:
-        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    _ensure_credentials()
-    sid = get_spreadsheet_id()
-    if not sid:
-        logger.error(
-            "OLF-Export: keine Spreadsheet-ID (GOOGLE_SHEETS_SPREADSHEET_ID / google_sheets.spreadsheet_id)."
-        )
-        return 1
-    rows = _fetch_olf_rows()
-    pairs: list[tuple[HNIProfile, OLFTier]] = []
-    for row in rows:
-        t = _tier_from_db(row.get("olf_tier"))
-        if t is None or t == OLFTier.DISCARD:
-            continue
-        pairs.append((_sqlite_row_to_hni(row), t))
-    if not pairs:
-        logger.info("OLF-Export: keine Zeilen mit klassifiziertem olf_tier.")
-        return 0
-    counts = OLFExporter().export(pairs, str(sid))
-    logger.info("OLF-Reexport abgeschlossen: %s", counts)
-    return 0
+def _kuzu_hni_to_sheet_source_row(p: HNIProfile) -> dict[str, Any]:
+    qu = p.impressum_url or (p.sources[0] if p.sources else "")
+    return {
+        "firmenname": p.name,
+        "geschaeftsfuehrer": "",
+        "rechtsform": "",
+        "sitz": "",
+        "register_nr": p.register_nr or "",
+        "liquidity_score": float(p.liquidity_score),
+        "liquidity_score_json": "{}",
+        "quelle_url": qu,
+        "entdeckt_am": p.created_at.isoformat() if p.created_at else "",
+        "zuletzt_aktualisiert": datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat(),
+        "telefon": p.kontakt_telefon or "",
+        "email": p.kontakt_email or "",
+        "stammkapital_eur": None,
+    }
 
 
 def _from_score_json(raw: str) -> dict[str, Any]:
@@ -259,16 +439,17 @@ def _row_to_sheet_row(row: dict[str, Any]) -> list[Any]:
         "",
         "",
         last_activity,
-        row.get("zuletzt_aktualisiert") or datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        row.get("zuletzt_aktualisiert")
+        or datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         row.get("email") or "",
         row.get("stammkapital_eur") if row.get("stammkapital_eur") is not None else "",
     ]
 
 
-def _ensure_headers(ws: gspread.Worksheet) -> None:
+def _ensure_headers_legacy(ws: gspread.Worksheet) -> None:
     first_row = ws.row_values(1)
-    if first_row[: len(HEADERS)] != HEADERS:
-        ws.update("A1", [HEADERS], value_input_option="USER_ENTERED")
+    if first_row[: len(LEGACY_HEADERS)] != LEGACY_HEADERS:
+        ws.update("A1", [LEGACY_HEADERS], value_input_option="USER_ENTERED")
 
 
 def _index_by_register(rows: list[list[str]]) -> dict[str, int]:
@@ -282,7 +463,9 @@ def _index_by_register(rows: list[list[str]]) -> dict[str, int]:
     return out
 
 
-def _update_only(ws: gspread.Worksheet, lead_rows: list[list[Any]]) -> tuple[int, int]:
+def _update_only_legacy(
+    ws: gspread.Worksheet, lead_rows: list[list[Any]]
+) -> tuple[int, int]:
     existing_rows = ws.get_all_values()[1:]
     by_reg = _index_by_register(existing_rows)
     appended = 0
@@ -304,41 +487,170 @@ def _update_only(ws: gspread.Worksheet, lead_rows: list[list[Any]]) -> tuple[int
 
 
 def run_export(
-    sheet_name: str, min_score: float, *, update_only: bool = False, configure_logging: bool = True
+    sheet_name: str,
+    min_score: float,
+    *,
+    update_only: bool = False,
+    configure_logging: bool = True,
 ) -> int:
-    """Exportiert ``buyer_leads`` programmatisch (für Pipelines, ohne Prozess-``argv``)."""
+    """Legacy-Export: buyer_leads → Google Sheets (DEPRECATED, nutze batch_upsert_hni_to_sheet)."""
     if configure_logging:
-        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+        logging.basicConfig(
+            level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
+        )
     _ensure_credentials()
-    rows = _fetch_rows(min_score)
+    store = get_lead_store()
+    if isinstance(store, SqliteLeadStore):
+        rows = store.fetch_row_dicts_for_sheet(float(min_score))
+    else:
+        rows = [
+            _kuzu_hni_to_sheet_source_row(h)
+            for h in store.get_leads({"min_score": float(min_score)})
+        ]
     ws = _open_or_create_worksheet(sheet_name)
-    _ensure_headers(ws)
+    _ensure_headers_legacy(ws)
     sheet_rows = [_row_to_sheet_row(row) for row in rows]
 
     if update_only:
-        appended, updated = _update_only(ws, sheet_rows)
-        logger.info("Update-only abgeschlossen: appended=%d updated=%d", appended, updated)
+        appended, updated = _update_only_legacy(ws, sheet_rows)
+        logger.info("Legacy update-only: appended=%d updated=%d", appended, updated)
         return 0
 
     ws.clear()
-    ws.update("A1", [HEADERS], value_input_option="USER_ENTERED")
+    ws.update("A1", [LEGACY_HEADERS], value_input_option="USER_ENTERED")
     if sheet_rows:
         ws.append_rows(sheet_rows, value_input_option="USER_ENTERED")
-    logger.info("Voll-Export abgeschlossen: %d Zeilen", len(sheet_rows))
+    logger.info("Legacy Voll-Export: %d Zeilen", len(sheet_rows))
     return 0
 
 
+def run_olf_export(*, configure_logging: bool = True) -> int:
+    """Exportiert alle buyer_leads mit gesetztem olf_tier in die OLF-Worksheets."""
+    if configure_logging:
+        logging.basicConfig(
+            level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
+        )
+    _ensure_credentials()
+    sid = get_spreadsheet_id()
+    if not sid:
+        logger.error("OLF-Export: keine Spreadsheet-ID.")
+        return 1
+    store = get_lead_store()
+    if isinstance(store, SqliteLeadStore):
+        rows = store.fetch_olf_export_row_dicts()
+    else:
+        rows = []
+
+    def _tier_from_db(raw: str | None) -> OLFTier | None:
+        if not raw:
+            return None
+        s = str(raw).strip().upper()
+        try:
+            return OLFTier(s)
+        except ValueError:
+            return None
+
+    pairs: list[tuple[HNIProfile, OLFTier]] = []
+    for row in rows:
+        t = _tier_from_db(row.get("olf_tier"))
+        if t is None or t == OLFTier.DISCARD:
+            continue
+        pairs.append((_sqlite_row_to_hni(row), t))
+    if not pairs:
+        logger.info("OLF-Export: keine Zeilen mit klassifiziertem olf_tier.")
+        return 0
+    counts = OLFExporter().export(pairs, str(sid))
+    logger.info("OLF-Reexport abgeschlossen: %s", counts)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="HNI Leads → Google Sheets Export (Chad Edition)"
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("leads", "olf", "chad"),
+        default="chad",
+        help="chad: neues HNI_NAME|TEL|EMAIL Format; leads: Legacy-Format; olf: OLF-Pipeline",
+    )
+    parser.add_argument(
+        "--sheet-name", default="HNI_Leads", help="Name des Worksheet-Tabs"
+    )
+    parser.add_argument("--update-only", action="store_true")
+    parser.add_argument("--min-score", type=float, default=0.0)
+    parser.add_argument(
+        "--spreadsheet-id", default="", help="Spreadsheet-ID (ueberschreibt Config)"
+    )
+    args = parser.parse_args()
+    return args
+
+
 def main() -> int:
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
+    )
     args = parse_args()
+
     if args.mode == "olf":
         return run_olf_export(configure_logging=False)
-    return run_export(
-        str(args.sheet_name).strip(),
-        float(args.min_score),
-        update_only=bool(args.update_only),
-        configure_logging=False,
+
+    if args.mode == "leads":
+        return run_export(
+            str(args.sheet_name).strip(),
+            float(args.min_score),
+            update_only=bool(args.update_only),
+            configure_logging=False,
+        )
+
+    cid = str(uuid.uuid4())
+    logger.info("[%s] Chad-Export gestartet.", cid)
+
+    sid = args.spreadsheet_id.strip() or get_spreadsheet_id()
+    if not sid:
+        logger.error("[%s] Keine Spreadsheet-ID — Abbruch.", cid)
+        return 1
+
+    store = get_lead_store()
+    if isinstance(store, SqliteLeadStore):
+        rows = store.fetch_row_dicts_for_sheet(float(args.min_score))
+    else:
+        rows = [
+            _kuzu_hni_to_sheet_source_row(h)
+            for h in store.get_leads({"min_score": float(args.min_score)})
+        ]
+
+    profiles: list[HNIProfile] = []
+    for row in rows:
+        try:
+            profiles.append(_sqlite_row_to_hni(row))
+        except Exception:
+            logger.warning(
+                "[%s] Zeile konnte nicht als HNIProfile geparst werden.", cid
+            )
+
+    if not profiles:
+        ws = ensure_chad_sheet(sid, args.sheet_name, correlation_id=cid)
+        logger.info("[%s] Keine Profile in DB — leeres Sheet sichergestellt.", cid)
+        return 0
+
+    result = batch_upsert_hni_to_sheet(
+        profiles,
+        spreadsheet_id=sid,
+        sheet_title=args.sheet_name,
+        correlation_id=cid,
     )
+    logger.info(
+        "[%s] Export abgeschlossen: added=%d skipped=%d total=%d",
+        cid,
+        result["added"],
+        result["skipped"],
+        result["total"],
+    )
+    return 0
 
 
 if __name__ == "__main__":

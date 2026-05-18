@@ -17,6 +17,9 @@ from legal_osint_tracker.models.entities import AnnouncementRecord
 
 logger = logging.getLogger(__name__)
 
+BA_HTTP_TIMEOUT_SEC = 30
+BA_PLAYWRIGHT_TIMEOUT_MS = 30000
+
 FALLBACK_SELECTORS: tuple[str, ...] = (
     ".result_container",
     ".publikation_container",
@@ -91,7 +94,9 @@ class BundesanzeigerClient:
             from deutschland.bundesanzeiger import Bundesanzeiger
 
             ba = Bundesanzeiger()
-            raw: dict[str, Any] = ba.get_reports(firmenname, page_limit=self._page_limit)
+            raw: dict[str, Any] = ba.get_reports(
+                firmenname, page_limit=self._page_limit
+            )
 
             for report_id, payload in raw.items():
                 if not isinstance(payload, dict):
@@ -149,10 +154,14 @@ class BundesanzeigerClient:
 
         if not out:
             pw_texts = self._fetch_via_playwright(firmenname)
-            out = self._texts_to_announcement_records(pw_texts, firmenname, base_url, now, "pw")
+            out = self._texts_to_announcement_records(
+                pw_texts, firmenname, base_url, now, "pw"
+            )
         if not out:
             http_texts = self._fetch_via_http(firmenname)
-            out = self._texts_to_announcement_records(http_texts, firmenname, base_url, now, "http-fallback")
+            out = self._texts_to_announcement_records(
+                http_texts, firmenname, base_url, now, "http-fallback"
+            )
         if not out:
             logger.warning(
                 "BundesanzeigerClient: keine Meldungen für '%s' (alle Quellen leer).",
@@ -166,13 +175,17 @@ class BundesanzeigerClient:
         Gibt Rohtext-Snippets zurück (kein festes API — siehe ``BundesanzeigerCrawler.search_by_company``).
         """
         try:
-            from legal_osint_tracker.crawlers.bundesanzeiger import BundesanzeigerCrawler
+            from legal_osint_tracker.crawlers.bundesanzeiger import (
+                BundesanzeigerCrawler,
+            )
             from legal_osint_tracker.config.config_loader import get_settings
 
             s = get_settings()
             ba = (s.get("sources") or {}).get("bundesanzeiger") or {}
             sc = s.get("scraping") or {}
-            delay = float(ba.get("request_delay_seconds", sc.get("default_delay_seconds", 3.0)))
+            delay = float(
+                ba.get("request_delay_seconds", sc.get("default_delay_seconds", 3.0))
+            )
             retries = int(ba.get("max_retries", sc.get("max_retries", 3)))
             headless = bool(ba.get("playwright_headless", True))
             raw_solve = ba.get("solve_captcha", True)
@@ -213,7 +226,7 @@ class BundesanzeigerClient:
             }
         )
         try:
-            resp = session.get(url, timeout=15)
+            resp = session.get(url, timeout=BA_HTTP_TIMEOUT_SEC)
             resp.raise_for_status()
             soup = BeautifulSoup(resp.text, "html.parser")
             return self._extract_texts(soup)
@@ -225,7 +238,11 @@ class BundesanzeigerClient:
         for selector in FALLBACK_SELECTORS:
             elements = soup.select(selector)
             if elements:
-                return [e.get_text(separator=" ", strip=True) for e in elements if e.get_text(strip=True)]
+                return [
+                    e.get_text(separator=" ", strip=True)
+                    for e in elements
+                    if e.get_text(strip=True)
+                ]
         return []
 
     def _texts_to_announcement_records(

@@ -6,6 +6,7 @@ optional: DuckDuckGo HTML-Suche für Firmen ohne bekannte Website.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import time
@@ -20,6 +21,24 @@ from phonenumbers import PhoneNumberFormat
 from legal_osint_tracker.models.entities import ImpressumData
 
 logger = logging.getLogger(__name__)
+
+
+def hash_personal_field(value: str) -> str | None:
+    """SHA-256-Hex für personenbezogene Freitextfelder vor Persistenz (siehe PRIVACY.md)."""
+    v = (value or "").strip()
+    if not v:
+        return None
+    return hashlib.sha256(v.encode("utf-8")).hexdigest()
+
+
+def impressum_for_persistence(imp: ImpressumData) -> ImpressumData:
+    """Setzt ``ansprechpartner`` auf None und füllt ``ansprechpartner_hash`` für DB/Kùzu."""
+    raw = (imp.ansprechpartner or "").strip()
+    if not raw:
+        return imp.model_copy(update={"ansprechpartner": None})
+    h = hash_personal_field(raw)
+    return imp.model_copy(update={"ansprechpartner": None, "ansprechpartner_hash": h})
+
 
 PHONE_PATTERNS: list[str] = [
     r"\+49[\s\-]?[\d\s\-]{8,}",
@@ -46,7 +65,9 @@ def extract_phone_robust(html: str) -> Optional[str]:
             try:
                 n = phonenumbers.parse(cleaned, "DE")
                 if phonenumbers.is_possible_number(n):
-                    return phonenumbers.format_number(n, PhoneNumberFormat.INTERNATIONAL)
+                    return phonenumbers.format_number(
+                        n, PhoneNumberFormat.INTERNATIONAL
+                    )
             except Exception:
                 pass
             digits = re.sub(r"[^\d+]", "", cleaned)
@@ -54,9 +75,30 @@ def extract_phone_robust(html: str) -> Optional[str]:
                 fallback = cleaned[:45]
     return fallback
 
-REQUEST_TIMEOUT_SEC = 8
+
+REQUEST_TIMEOUT_SEC = 30
 REQUEST_PAUSE_SEC = 1.0
 MAX_IMPRESSUM_PATH_TRIES = 3
+
+_CAPTCHA_KEYWORDS: tuple[str, ...] = (
+    "captcha",
+    "recaptcha",
+    "g-recaptcha",
+    "hcaptcha",
+    "bot-detection",
+    "verify you are human",
+    "verify that you are human",
+    "are you a robot",
+    "please prove you are human",
+    "bitte bestätigen sie",
+    "sicherheitsabfrage",
+    "cloudflare",
+    "cf-challenge",
+    "cf-please-wait",
+    "ddos-guard",
+    "access denied",
+    "blocked",
+)
 
 DEFAULT_HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; HNI-Leads-Research/1.0)",
@@ -121,7 +163,9 @@ class ImpressumScraper:
             return None, "Kein https-URL"
         try:
             self._sleep()
-            r = self._session.get(url, timeout=REQUEST_TIMEOUT_SEC, allow_redirects=True)
+            r = self._session.get(
+                url, timeout=REQUEST_TIMEOUT_SEC, allow_redirects=True
+            )
             return r, None
         except requests.Timeout:
             return None, "Timeout"
@@ -174,9 +218,7 @@ class ImpressumScraper:
             return None
         generic = {"info@", "kontakt@", "noreply@", "no-reply@"}
         preferred = [
-            e
-            for e in emails
-            if not any(e.lower().startswith(g) for g in generic)
+            e for e in emails if not any(e.lower().startswith(g) for g in generic)
         ]
         pool = preferred if preferred else emails
         return pool[0].strip()
@@ -214,7 +256,9 @@ class ImpressumScraper:
                         return nxt[:300]
         return None
 
-    def _extract_fields(self, html: str, page_url: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    def _extract_fields(
+        self, html: str, page_url: str
+    ) -> tuple[Optional[str], Optional[str], Optional[str]]:
         soup = BeautifulSoup(html, "html.parser")
         for tag in soup(["script", "style", "noscript"]):
             tag.decompose()
@@ -224,7 +268,9 @@ class ImpressumScraper:
         ap = self._ansprechpartner(text)
         return tel, mail, ap
 
-    def _discover_base_from_ddg(self, firmenname: str) -> tuple[Optional[str], Optional[str]]:
+    def _discover_base_from_ddg(
+        self, firmenname: str
+    ) -> tuple[Optional[str], Optional[str]]:
         q = quote_plus(f"{firmenname} Impressum")
         url = f"https://html.duckduckgo.com/html/?q={q}"
         r, err = self._get(url)
@@ -256,7 +302,9 @@ class ImpressumScraper:
             return root, None
         return None, "DDG: kein geeigneter Link"
 
-    def _try_impressum_paths(self, base: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    def _try_impressum_paths(
+        self, base: str
+    ) -> tuple[Optional[str], Optional[str], Optional[str]]:
         """Bis zu MAX_IMPRESSUM_PATH_TRIES Pfade; Rückgabe (url, html | None, fehler_suffix | None)."""
         tries = 0
         last_err = None
@@ -284,7 +332,16 @@ class ImpressumScraper:
             return candidate, resp.text, None
         return None, None, last_err or "Kein Impressum unter den probierten Pfaden"
 
-    def find_and_scrape(self, firmenname: str, website: Optional[str] = None) -> ImpressumData:
+    def _detect_captcha(self, html: str | None) -> bool:
+        """True wenn die HTML-Antwort auf ein CAPTCHA / Bot-Protection hindeutet."""
+        if not html:
+            return False
+        low = html.lower()
+        return any(kw in low for kw in _CAPTCHA_KEYWORDS)
+
+    def find_and_scrape(
+        self, firmenname: str, website: Optional[str] = None
+    ) -> ImpressumData:
         name = (firmenname or "").strip() or "Unbekannt"
         base_err: Optional[str] = None
         site = self._normalize_website(website)
@@ -311,7 +368,30 @@ class ImpressumScraper:
                 fehler=path_err or base_err or "Impressum nicht erreichbar",
             )
 
+        if self._detect_captcha(html):
+            logger.warning(
+                "CAPTCHA/Bot-Protection erkannt bei %s (%s) — Telefon auf UNRESOLVED.",
+                name,
+                impressum_url,
+            )
+            return ImpressumData(
+                firmenname=name,
+                website=impressum_seed,
+                impressum_url=impressum_url,
+                telefon="UNRESOLVED",
+                email=None,
+                ansprechpartner=None,
+                scrape_erfolgreich=False,
+                fehler="CAPTCHA/Bot-Protection — Telefon nicht extrahierbar.",
+            )
+
         tel, mail, ap = self._extract_fields(html, impressum_url)
+        if not tel:
+            logger.warning(
+                "Impressum-Scraper: Kein Telefon in %s für %s — Spalte bleibt leer.",
+                impressum_url,
+                name,
+            )
         return ImpressumData(
             firmenname=name,
             website=impressum_seed,

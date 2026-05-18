@@ -43,6 +43,14 @@ edges.csv
 D:/spacy_data/
 D:/playwright-browsers/
 
+# Logs
+*.log
+logs/
+
+# Lockfiles (generated)
+requirements.lock
+pip-freeze.txt
+
 # OS
 .DS_Store
 Thumbs.db

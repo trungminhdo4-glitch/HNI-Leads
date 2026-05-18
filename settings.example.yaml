@@ -1,0 +1,155 @@
+# =====================================================================
+# settings.example.yaml
+# Legal-OSINT-Tracker Berlin – Konfigurationsvorlage
+# =====================================================================
+# KOPIERE nach legal_osint_tracker/config/settings.yaml und passe an.
+# Alle Keys sind optional; fehlende Werte fallen auf _DEFAULT_FALLBACK
+# in config/config_loader.py zurück.
+
+# ------------------------------------------------------------------
+# Pfade (relativ zu legal_osint_berlin/)
+# ------------------------------------------------------------------
+paths:
+  buyer_leads_db: "./buyer_leads.db"      # SQLite-DB für Leads
+
+# ------------------------------------------------------------------
+# Kùzu Graph-Datenbank
+# ------------------------------------------------------------------
+kuzu:
+  db_path: "./data/kuzu"                  # Speicherort der Graph-DB
+  reset_graph: false                      # true: DB beim Start löschen & neu aufbauen
+
+# ------------------------------------------------------------------
+# Lead-Store Backend
+# ------------------------------------------------------------------
+lead_store:
+  backend: sqlite                         # "sqlite" oder "kuzu"
+
+# ------------------------------------------------------------------
+# Datenquellen (ein/aus)
+# ------------------------------------------------------------------
+sources:
+  bundesanzeiger:
+    enabled: true
+  dub:
+    enabled: true
+    min_kaufpreis: 500000                 # EUR
+    request_delay_seconds: 3.0
+    max_retries: 3
+  immoscout_rss_urls:
+    - "https://www.immobilienscout24.de/rss/suchanfragen.rss"
+  exit_rss_feeds: {}                      # Dict[Feed-Name, URL]
+  foundation_urls: []                     # Liste von Stiftungsverzeichnis-URLs
+  include_exits: false
+  include_foundations: false
+  include_northdata: false
+  northdata_api_key: ""                   # ODER: NORTHDATA_API_KEY in .env
+
+# ------------------------------------------------------------------
+# Scraping / Rate-Limits
+# ------------------------------------------------------------------
+scraping:
+  default_delay_seconds: 3.0
+  max_retries: 3
+  user_agent: "LegalOSINT-Research/1.0"
+
+# ------------------------------------------------------------------
+# Compliance
+# ------------------------------------------------------------------
+compliance:
+  data_retention_months: 24
+  log_requests: true
+
+# ------------------------------------------------------------------
+# Google Sheets
+# ------------------------------------------------------------------
+google_sheets:
+  spreadsheet_id: null                     # ODER: GOOGLE_SHEETS_SPREADSHEET_ID in .env
+  credentials_path: null                   # ODER: GOOGLE_APPLICATION_CREDENTIALS in .env
+  leads_worksheet: "Leads"
+  personen_leads_worksheet: "Personen-Leads"
+  rate_limit_per_minute: 55
+  batch_size: 50
+
+# ------------------------------------------------------------------
+# Liquidity-Scoring (Gewichte & Schwellen)
+# ------------------------------------------------------------------
+liquidity_scoring:
+  exit_zeitfenster_monate: 12
+  weight_kapitalerhoehung: 0.5
+  weight_gesellschafterwechsel: 0.3
+  weight_anzahl_meldungen: 0.2
+  max_meldungen_cap: 5
+  umsatz_schwellen_eur: [5_000_000, 10_000_000, 50_000_000]
+  umsatz_schwellen_bonus: [0.0, 0.02, 0.04, 0.08]
+  branchen_bonus:
+    immobilien: 0.05
+    bau: 0.04
+    architektur: 0.03
+    projektentwicklung: 0.05
+  branchen_bonus_cap: 0.12
+
+# ------------------------------------------------------------------
+# Lead-Qualifikation (Mindestkriterien)
+# ------------------------------------------------------------------
+lead_qualification:
+  umsatz_min_eur: 5_000_000
+  eigenkapital_min_eur: 500_000
+  branchen_hoch_keywords:
+    - immobilien
+    - bau
+    - architektur
+    - projektentwicklung
+    - wohnungsbau
+    - gewerbeimmobilien
+
+# ------------------------------------------------------------------
+# Property-Matching (Cross-Reference mit Homeowner-DB)
+# ------------------------------------------------------------------
+property_matching:
+  min_score: 0.75
+  min_location_match: 0.35
+
+# ------------------------------------------------------------------
+# Cross-Reference (Homeowner-Scraper-DB)
+# ------------------------------------------------------------------
+cross_reference:
+  homeowner_db_path: ""                    # Pfad zur Homeowner-SQLite-DB
+  fuzzy_name_threshold: 85                 # rapidfuzz token_sort_ratio (0-100)
+  score_bonus: 30                          # Bonus-Punkte bei Cross-Reference-Match
+
+# ------------------------------------------------------------------
+# Proxy (BrightData Residential)
+# ------------------------------------------------------------------
+proxy:
+  enabled: false                           # ODER: PROXY_ENABLED=true in .env
+  residential_available: true
+  fallback_proxy_list: []
+  balance_hint: ""
+
+# ------------------------------------------------------------------
+# Discovery-Pipeline (CLI-Defaults)
+# ------------------------------------------------------------------
+discovery:
+  default_min_score: 0.20
+  default_min_confidence: 0.08
+  max_workers: 4
+
+# ------------------------------------------------------------------
+# OLF-Klassifikation (Opportunity Lead Funnel)
+# ------------------------------------------------------------------
+olf:
+  hot_threshold: 0.70                      # HOT: score >= 0.70
+  warm_threshold: 0.45                     # WARM: 0.45 <= score < 0.70
+  pool_threshold: 0.20                     # POOL: 0.20 <= score < 0.45; < 0.20 = DISCARD
+  min_confidence_signal: 0.20
+  confidence_weights:
+    liquidity: 0.35
+    luxury: 0.25
+    ba_intent: 0.25
+    ma_listing: 0.15
+  worksheet_name: "OLF_Pipeline"
+  worksheets:
+    hot: "OLF_HOT"
+    warm: "OLF_WARM"
+    pool: "OLF_POOL"

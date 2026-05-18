@@ -3,7 +3,7 @@ name = "legal-osint-tracker"
 version = "0.1.0"
 description = "Legal-OSINT-Tracker für Berliner Luxusimmobilien-Investoren"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.13"
 dependencies = [
     "requests>=2.31.0",
     "beautifulsoup4>=4.12.0",
@@ -31,10 +31,17 @@ dependencies = [
     "InsolvencyAnnouncementsGer>=0.2.0",
     "lxml>=4.9.3,<5.0.0",
     "pandas>=2.0.0",
+    "tqdm>=4.66.0",
 ]
 
 [tool.setuptools.packages.find]
 include = ["legal_osint_tracker*"]
+
+[project.scripts]
+pipeline = "run_discovery_v3:main"
+osint-batch = "run_osint_batch:main"
+export-sheets = "export_to_sheets:main"
+streamlit-app = "legal_osint_tracker.app.streamlit_app:main"
 
 [project.optional-dependencies]
 # Bundesanzeiger CAPTCHA: Audio (faster-whisper bevorzugt, openai optional); OCR: opencv+pytesseract

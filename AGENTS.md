@@ -1,0 +1,145 @@
+# AGENTS.md — Legal-OSINT-Tracker Berlin (HNI Leads)
+
+## Projekt-Zweck
+OSINT-Tool zur automatisierten Identifikation von High-Net-Worth-Individuals (HNI) und
+investitionsbereiten juristischen Personen im Berliner Luxusimmobilienmarkt. Aggregiert
+öffentliche Registerdaten, Bundesanzeiger-Meldungen, M&A-Listings und Impressumsdaten
+in eine SQLite-DB + Google Sheets.
+
+## Projekt-Struktur
+```
+legal_osint_berlin/
+├── run_discovery_v3.py              # Haupt-Pipeline (HR→BA→Liquidity→HNI→Sheet)
+├── run_osint_batch.py               # Batch-Orchestrator (shared_contracts)
+├── export_to_sheets.py              # Google Sheets Export (Leads + OLF)
+├── run_hni_discovery.py             # DEPRECATED v1
+├── run_discovery_v2.py              # DEPRECATED v2
+├── settings.example.yaml            # Config-Vorlage → kopieren nach config/settings.yaml
+├── legal_osint_tracker/
+│   ├── app/streamlit_app.py         # Streamlit Dashboard
+│   ├── config/                      # config_loader, proxy
+│   ├── crawlers/                    # bundesanzeiger, handelsregister, dub, exit, foundation
+│   ├── integrations/                # google_sheets, sheet_rate_limiter
+│   ├── models/                      # entities, hni_profile, kuzu_connector, lead_store
+│   ├── pipelines/                   # main_pipeline, liquidity_scorer, luxury_scorer, etc.
+│   └── sources/                     # Clients: handelsregister, bundesanzeiger, insolvenz,
+│                                    #           northdata, impressum
+└── tests/                           # pytest (40+ Testdateien)
+```
+
+## Setup
+
+```powershell
+# 1. Virtuelle Umgebung (Python 3.11-3.12)
+cd D:\projects\HNI Leads\legal_osint_berlin
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+# 2. Dependencies
+pip install -e ".[dev]"
+playwright install chromium
+
+# 3. Konfiguration
+copy settings.example.yaml legal_osint_tracker\config\settings.yaml
+copy .env.example .env
+# → .env mit echten Keys befüllen
+
+# 4. Verifizieren
+python -c "from legal_osint_tracker.config.config_loader import get_settings; print('OK')"
+```
+
+## Env-Variablen (`.env`)
+
+| Variable | Pflicht | Beschreibung |
+|---|---|---|
+| `GOOGLE_SHEETS_SPREADSHEET_ID` | Ja | Google Sheets Spreadsheet-ID (aus URL) |
+| `GOOGLE_APPLICATION_CREDENTIALS` | Ja | Pfad zur Service-Account-JSON |
+| `PROXY_HOST` | Nein | BrightData Proxy Host |
+| `PROXY_PORT` | Nein | BrightData Proxy Port |
+| `PROXY_USER` | Nein | BrightData Proxy User |
+| `PROXY_PASS` | Nein | BrightData Proxy Pass |
+| `PROXY_ENABLED` | Nein | `true` / `false` |
+| `KUZU_RESET_GRAPH` | Nein | `1` → DB beim Start neu aufbauen |
+| `DISCOVERY_STATE_PATH` | Nein | Pfad für Resume-State |
+| `NORTHDATA_API_KEY` | Nein | NorthData API-Key |
+| `LIQUIDITY_SCORING_JSON` | Nein | JSON-Override für liquidity_scoring |
+| `PROPERTY_MATCHING_JSON` | Nein | JSON-Override für property_matching |
+| `LEAD_QUALIFICATION_JSON` | Nein | JSON-Override für lead_qualification |
+| `PROXY_JSON` | Nein | JSON-Override für proxy |
+| `CROSS_REFERENCE_JSON` | Nein | JSON-Override für cross_reference |
+
+## Pipeline-Fluss (v3)
+
+```
+1. Handelsregister-Suche  →  CompanyRecord (firmenname, sitz, register_nr, …)
+2. Bundesanzeiger         →  AnnouncementRecord (Kapitalerhöhung, Gesellschafterwechsel)
+3. Liquidity-Scoring      →  LiquidityScore (0.0–1.0)
+4. Insolvenz-Check        →  Insolvenz-Flag (true/false)
+5. Impressum-Scraping     →  Telefon, E-Mail, Ansprechpartner (gehasht)
+6. Homeowner-Cross-Ref    →  Property-Matches mit Homeowner-DB
+7. Luxury-Scoring         →  LuxuryScore (Immobilien-Signale)
+8. Confidence-Aggregator  →  Confidence (0.0–1.0)
+9. OLF-Klassifikation     →  HOT / WARM / POOL / DISCARD
+10. SQLite-Persistenz     →  buyer_leads.db (UPSERT via register_nr)
+11. Google Sheets Export  →  Leads, OLF_HOT, OLF_WARM, OLF_POOL
+```
+
+## Google Sheets Struktur
+
+### Blatt "Leads" (HEADERS)
+```
+Firmenname | Geschäftsführer | Rechtsform | Sitz | Registernummer |
+Liquiditäts-Score | Kapitalerhöhung | Gesellschafterwechsel |
+Meldungen 12M | HR-Link | Entdeckt am | Telefon | Status | Notizen |
+Letzte Aktivität | Zuletzt aktualisiert | E-Mail | Stammkapital (EUR)
+```
+
+### OLF-Blätter (HOT/WARM/POOL)
+```
+HNI_NAME | COMPANY | LIQUIDITY_SCORE | LUXURY_SCORE | CONFIDENCE |
+TEL | EMAIL | SOURCE_URL | LAST_SEEN | HINWEIS | TYP
+```
+
+## Entry Points
+
+| Befehl | Beschreibung |
+|---|---|
+| `python run_discovery_v3.py --schlagwort "Immobilien"` | Voll-Pipeline mit Stichwort |
+| `python run_osint_batch.py --transfer-dir transfer` | Batch-Verarbeitung aus Transfer-Queue |
+| `python export_to_sheets.py --mode leads --sheet-name "MeinSheet"` | DB → Sheets Export |
+| `python export_to_sheets.py --mode olf` | OLF-Export (HOT/WARM/POOL) |
+| `streamlit run legal_osint_tracker/app/streamlit_app.py` | Web-Dashboard |
+
+## Tests
+
+```powershell
+pytest tests/ -v --tb=short
+pytest tests/ -v -k "test_liquidity"  # einzelne Test-Suite
+```
+
+## Bekannte Fallen (Gotchas)
+
+1. **Python 3.13/3.14**: `mechanize` und `deutschland` sind nicht kompatibel. Python 3.11/3.12 erzwingen.
+2. **Kùzu-Schema-Change**: Bei Schema-Änderungen `graph.kuzu` löschen oder `KUZU_RESET_GRAPH=1` setzen.
+3. **Google Sheets Rate-Limit**: Max 60 Requests/Minute. Batches von 50 Zeilen nutzen.
+4. **Handelsregister.de Rate-Limit**: ~60 Requests/Stunde. `RATE_DELAY_SEC=1.5` zwischen Requests.
+5. **Bundesanzeiger CAPTCHA**: Playwright erkennt CAPTCHA automatisch. Whisper-Fallback für Audio-CAPTCHA.
+6. **BrightData Proxy**: Muss in `.env` aktiviert sein (`PROXY_ENABLED=true`) damit Proxy-Rotation greift.
+7. **Impressum-Scraper**: `ansprechpartner` wird vor Persistenz SHA-256-gehasht (DSGVO-konform).
+8. **shared-contracts**: Muss via GitHub installiert sein (`pip install -e ./shared_contracts`). Ohne läuft `run_osint_batch.py` nicht.
+
+## Debugging-Guide
+
+| Symptom | Ursache | Lösung |
+|---|---|---|
+| `ModuleNotFoundError: shared_contracts` | shared-contracts nicht installiert | `pip install git+https://...` |
+| `gspread.exceptions.APIError: 429` | Google Sheets Rate-Limit | Sheet-Rate-Limiter prüfen, Batch-Size reduzieren |
+| `KUZU_RESET_GRAPH` ohne Effekt | Setze `reset_graph: true` in settings.yaml | ODER `KUZU_RESET_GRAPH=1` in .env |
+| Leere Telefon-Spalte in Sheets | Impressum-Scraper fand nichts | `--debug-scores` für Details, Website prüfen |
+| `KeyError` im Bundesanzeiger | DOM-Änderung auf BA-Seite | Selektoren in `bundesanzeiger.py:BA_PLAYWRIGHT_SELECTORS` aktualisieren |
+| Pipeline bricht ab bei Firma N | Einzelne Firma wirft Exception | `--resume` nutzen → überspringt bereits verarbeitete |
+
+## Commit-Konvention
+```
+chad: <kurze Beschreibung der Änderung>
+```
