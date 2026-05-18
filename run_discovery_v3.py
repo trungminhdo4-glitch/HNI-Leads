@@ -153,6 +153,7 @@ class DiscoveryV3Config:
     include_ubo: bool
     include_harvest_emails: bool
     include_extract_metadata: bool
+    include_hr_bekanntmachungen: bool
     skip_enrichment: bool
     min_confidence: float
     debug_scores: bool
@@ -725,6 +726,54 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
             except Exception:
                 logger.debug("UBO-Suche fehlgeschlagen fuer %s", c2.firmenname)
 
+        # HR-Bekanntmachungen: Gesellschafterlisten aus Handelsregister-PDFs
+        gesellschafter_count = 0
+        if cfg.include_hr_bekanntmachungen and not cfg.dry_run:
+            try:
+                from legal_osint_tracker.crawlers.handelsregister_bekanntmachungen import (
+                    HRBekanntmachungenCrawler,
+                )
+
+                hr_crawler = HRBekanntmachungenCrawler()
+                gesellschafter = hr_crawler.search_gesellschafter(
+                    str(c2.register_nr or ""), str(c2.firmenname)
+                )
+                if gesellschafter:
+                    import sqlite3 as _sql
+
+                    _conn = _sql.connect(
+                        str(get_buyer_leads_db_path())
+                        if cfg.output != "sheets"
+                        else Path("buyer_leads.db")
+                    )
+                    for g in gesellschafter:
+                        _conn.execute(
+                            "INSERT INTO gesellschafter "
+                            "(company_name, register_nr, name, anteil, einlage, quelle_url, gefunden_am) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                str(c2.firmenname),
+                                str(c2.register_nr or ""),
+                                g.name,
+                                g.anteil,
+                                g.einlage,
+                                g.quelle_url,
+                                g.gefunden_am,
+                            ),
+                        )
+                        gesellschafter_count += 1
+                    _conn.commit()
+                    _conn.close()
+                    logger.info(
+                        "HR-BKM: %d Gesellschafter fuer %s gefunden.",
+                        gesellschafter_count,
+                        c2.firmenname,
+                    )
+            except Exception:
+                logger.debug(
+                    "HR-Bekanntmachungen fehlgeschlagen fuer %s", c2.firmenname
+                )
+
         # EmailHarvester: Zusaetzliche E-Mails via DDG-Suche
         discovered_emails = ""
         if cfg.include_harvest_emails and not cfg.dry_run:
@@ -1095,6 +1144,11 @@ def _parse() -> DiscoveryV3Config:
         action="store_true",
         help="Metagoofil: PDF-Metadaten (Autoren) von Firmenwebseite extrahieren",
     )
+    p.add_argument(
+        "--include-hr-bekanntmachungen",
+        action="store_true",
+        help="HR-Bekanntmachungen: Gesellschafterlisten aus Handelsregister-PDFs parsen",
+    )
     p.add_argument("--skip-enrichment", action="store_true")
     p.add_argument(
         "--resume",
@@ -1135,6 +1189,7 @@ def _parse() -> DiscoveryV3Config:
         include_ubo=bool(a.include_ubo),
         include_harvest_emails=bool(a.harvest_emails),
         include_extract_metadata=bool(a.extract_metadata),
+        include_hr_bekanntmachungen=bool(a.include_hr_bekanntmachungen),
         skip_enrichment=bool(a.skip_enrichment),
         min_confidence=float(a.min_confidence),
         debug_scores=bool(a.debug_scores),
