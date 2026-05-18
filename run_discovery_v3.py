@@ -59,6 +59,9 @@ from legal_osint_tracker.sources.impressum_scraper import (
     impressum_for_persistence,
 )
 from legal_osint_tracker.sources.northdata_client import NorthDataClient
+from legal_osint_tracker.crawlers.baukultur_crawler import BaukulturCrawler
+from legal_osint_tracker.crawlers.lobbyregister_crawler import LobbyregisterCrawler
+from legal_osint_tracker.crawlers.startup_monitor_crawler import StartupMonitorCrawler
 from export_to_sheets import (
     upsert_single_hni,
     ensure_chad_sheet,
@@ -87,6 +90,9 @@ class DiscoveryV3Config:
     include_exits: bool
     include_foundations: bool
     include_northdata: bool
+    include_baukultur: bool
+    include_lobbyregister: bool
+    include_startup_monitor: bool
     skip_enrichment: bool
     min_confidence: float
     debug_scores: bool
@@ -779,6 +785,19 @@ def _parse() -> DiscoveryV3Config:
     p.add_argument("--include-exits", action="store_true")
     p.add_argument("--include-foundations", action="store_true")
     p.add_argument("--include-northdata", action="store_true")
+    p.add_argument(
+        "--include-baukultur",
+        action="store_true",
+        help="Bundesstiftung Baukultur (1x/Tag)",
+    )
+    p.add_argument(
+        "--include-lobbyregister", action="store_true", help="Lobbyregister Bundestag"
+    )
+    p.add_argument(
+        "--include-startup-monitor",
+        action="store_true",
+        help="Deutscher Startup Monitor",
+    )
     p.add_argument("--skip-enrichment", action="store_true")
     p.add_argument(
         "--resume",
@@ -810,6 +829,9 @@ def _parse() -> DiscoveryV3Config:
         include_exits=bool(a.include_exits),
         include_foundations=bool(a.include_foundations),
         include_northdata=bool(a.include_northdata),
+        include_baukultur=bool(a.include_baukultur),
+        include_lobbyregister=bool(a.include_lobbyregister),
+        include_startup_monitor=bool(a.include_startup_monitor),
         skip_enrichment=bool(a.skip_enrichment),
         min_confidence=float(a.min_confidence),
         debug_scores=bool(a.debug_scores),

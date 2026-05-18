@@ -34,7 +34,9 @@ def ensure_buyer_leads_hni_profile_columns(db_path: Path | str) -> None:
     """Additive Spalten für HNI-Profile in ``buyer_leads`` (idempotent, ALTER TABLE)."""
     p = Path(db_path)
     with sqlite3.connect(p) as conn:
-        have = {row[1] for row in conn.execute("PRAGMA table_info(buyer_leads)").fetchall()}
+        have = {
+            row[1] for row in conn.execute("PRAGMA table_info(buyer_leads)").fetchall()
+        }
         for col, sql_t in (
             ("luxury_score", "REAL"),
             ("luxury_signals", "TEXT"),
@@ -49,8 +51,27 @@ def ensure_buyer_leads_hni_profile_columns(db_path: Path | str) -> None:
             ("role", "TEXT"),
             ("hinweis", "TEXT"),
             ("entity_subtype", "TEXT"),
+            ("ansprechpartner_hash", "TEXT"),
+            ("data_source", "TEXT"),
+            ("impressum_url", "TEXT"),
+            ("northdata_shareholders", "TEXT"),
+            ("lobby_interests", "TEXT"),
+            ("baukultur_involved", "INTEGER"),
         ):
             if col in have:
                 continue
             conn.execute(f"ALTER TABLE buyer_leads ADD COLUMN {col} {sql_t}")
+        create_indexes(conn)
         conn.commit()
+
+
+def create_indexes(conn: sqlite3.Connection) -> None:
+    """Performance-Indexe fuer buyer_leads (Virgin Error 4)."""
+    indexes = (
+        "CREATE INDEX IF NOT EXISTS idx_telefon ON buyer_leads(telefon)",
+        "CREATE INDEX IF NOT EXISTS idx_register_nr ON buyer_leads(register_nr)",
+        "CREATE INDEX IF NOT EXISTS idx_firmenname ON buyer_leads(firmenname)",
+        "CREATE INDEX IF NOT EXISTS idx_olf_tier ON buyer_leads(olf_tier)",
+    )
+    for stmt in indexes:
+        conn.execute(stmt)
