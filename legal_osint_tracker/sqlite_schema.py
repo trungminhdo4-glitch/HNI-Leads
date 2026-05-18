@@ -112,3 +112,17 @@ def create_indexes(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_ges_register_nr ON gesellschafter(register_nr)"
     )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS linkedin_profiles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_name TEXT NOT NULL,
+            register_nr TEXT,
+            gf_name TEXT,
+            profil_url TEXT NOT NULL,
+            position TEXT,
+            found_at TEXT
+        )"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_li_register_nr ON linkedin_profiles(register_nr)"
+    )

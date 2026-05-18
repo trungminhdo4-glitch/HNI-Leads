@@ -12,6 +12,7 @@ import logging
 import os
 import sqlite3
 import sys
+import time
 import uuid
 
 import requests
@@ -60,6 +61,7 @@ from legal_osint_tracker.sources.impressum_scraper import (
     impressum_for_persistence,
 )
 from legal_osint_tracker.sources.northdata_client import NorthDataClient
+from legal_osint_tracker.crawlers.northdata_crawler import NorthDataCrawler
 from legal_osint_tracker.crawlers.baukultur_crawler import BaukulturCrawler
 from legal_osint_tracker.crawlers.lobbyregister_crawler import LobbyregisterCrawler
 from legal_osint_tracker.crawlers.startup_monitor_crawler import StartupMonitorCrawler
@@ -154,6 +156,7 @@ class DiscoveryV3Config:
     include_harvest_emails: bool
     include_extract_metadata: bool
     include_hr_bekanntmachungen: bool
+    include_linkedin: bool
     skip_enrichment: bool
     min_confidence: float
     debug_scores: bool
@@ -774,6 +777,49 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                     "HR-Bekanntmachungen fehlgeschlagen fuer %s", c2.firmenname
                 )
 
+        # LinkedIn Dork: GF-Profile via site:linkedin.com/in/ DDG-Suche
+        if cfg.include_linkedin and not cfg.dry_run:
+            try:
+                from legal_osint_tracker.crawlers.linkedin_dork import (
+                    LinkedInDorkCrawler,
+                )
+
+                gf_name = str(c2.geschaeftsfuehrer or "")
+                li_crawler = LinkedInDorkCrawler()
+                profiles = li_crawler.search_gf(gf_name, str(c2.firmenname))
+                if profiles:
+                    import sqlite3 as _sql
+
+                    _conn = _sql.connect(
+                        str(get_buyer_leads_db_path())
+                        if cfg.output != "sheets"
+                        else Path("buyer_leads.db")
+                    )
+                    for lp in profiles:
+                        _conn.execute(
+                            "INSERT INTO linkedin_profiles "
+                            "(company_name, register_nr, gf_name, profil_url, position, found_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?)",
+                            (
+                                str(c2.firmenname),
+                                str(c2.register_nr or ""),
+                                gf_name,
+                                lp.profil_url,
+                                lp.position,
+                                lp.found_at,
+                            ),
+                        )
+                    _conn.commit()
+                    _conn.close()
+                    logger.info(
+                        "LinkedIn: %d Profile fuer %s gefunden.",
+                        len(profiles),
+                        c2.firmenname,
+                    )
+                    time.sleep(10.0)
+            except Exception:
+                logger.debug("LinkedIn Dork fehlgeschlagen fuer %s", c2.firmenname)
+
         # EmailHarvester: Zusaetzliche E-Mails via DDG-Suche
         discovered_emails = ""
         if cfg.include_harvest_emails and not cfg.dry_run:
@@ -946,11 +992,20 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
     hg = HinweisGenerator()
     with_hinweis = [p.model_copy(update={"hinweis": hg.generate(p)}) for p in merged]
     if cfg.include_northdata and enrich:
-        nd = NorthDataClient()
+        nd = NorthDataCrawler()
+        logger.info("NorthData: Starte Suche fuer %d Profile...", len(with_hinweis))
         for p in with_hinweis:
             if p.entity_type != "juristische_person":
                 continue
-            _ = nd.search(p.name)
+            try:
+                _ = nd.fetch_and_persist(
+                    p.name,
+                    str(p.register_nr or ""),
+                    sitz="",
+                    db_path=str(db_path),
+                )
+            except Exception:
+                logger.debug("NorthData fehlgeschlagen fuer %s", p.name)
 
     min_f = _filter_by_min_score(with_hinweis, cfg.min_score)
     min_f2 = _filter_by_confidence_floor(min_f, float(cfg.min_confidence))
@@ -1149,6 +1204,11 @@ def _parse() -> DiscoveryV3Config:
         action="store_true",
         help="HR-Bekanntmachungen: Gesellschafterlisten aus Handelsregister-PDFs parsen",
     )
+    p.add_argument(
+        "--include-linkedin",
+        action="store_true",
+        help="LinkedIn Dork: GF-Profile via site:linkedin.com/in/ DDG-Suche",
+    )
     p.add_argument("--skip-enrichment", action="store_true")
     p.add_argument(
         "--resume",
@@ -1190,6 +1250,7 @@ def _parse() -> DiscoveryV3Config:
         include_harvest_emails=bool(a.harvest_emails),
         include_extract_metadata=bool(a.extract_metadata),
         include_hr_bekanntmachungen=bool(a.include_hr_bekanntmachungen),
+        include_linkedin=bool(a.include_linkedin),
         skip_enrichment=bool(a.skip_enrichment),
         min_confidence=float(a.min_confidence),
         debug_scores=bool(a.debug_scores),
