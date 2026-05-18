@@ -276,7 +276,50 @@ def ensure_chad_sheet(
 
 
 # ---------------------------------------------------------------------------
-# Batch Upsert (keine Einzel-Updates, alles als Batch)
+# Schema-Validierung für Chad Headers
+# ---------------------------------------------------------------------------
+def _build_col_index_map(headers: list[str]) -> dict[str, int]:
+    """Baut Mapping header_name → 1-basierter Spaltenindex."""
+    return {h.strip().lower(): idx + 1 for idx, h in enumerate(headers)}
+
+
+def verify_or_rebuild_headers(
+    ws: gspread.Worksheet, expected: list[str]
+) -> dict[str, int]:
+    """
+    Prueft Spalte 1 auf die erwarteten Headers.
+    Wenn mismatch: ueberschreibt Zeile 1 mit ``expected``.
+    Gibt ein col_index_map zurueck (header_name → 1-basierter Spaltenindex).
+    """
+    existing = _retry_get_all_values(ws)
+    first_row = existing[0] if existing else []
+    if [str(x) for x in first_row] != expected:
+        logger.warning(
+            "Sheet-Headers abweichend — rebuild. Alt=%s Neu=%s",
+            first_row[:5],
+            expected[:5],
+        )
+        _retry_update(ws, "A1", [expected])
+    return _build_col_index_map(expected)
+
+
+# ---------------------------------------------------------------------------
+# Key-basierte Zeilensuche
+# ---------------------------------------------------------------------------
+def _find_row_by_key(existing_rows: list[list[str]], key: str) -> int | None:
+    """
+    Sucht nach ``key`` in den Spalten HNI_NAME (A) und COMPANY (B).
+    Gibt den 1-basierten Zeilenindex zurueck oder None.
+    """
+    for idx, row in enumerate(existing_rows):
+        row_key = _match_key_from_chad(row)
+        if row_key == key:
+            return idx + 1
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Batch Upsert: UPDATE existierende Zeilen + INSERT neue
 # ---------------------------------------------------------------------------
 def batch_upsert_hni_to_sheet(
     profiles: list[HNIProfile],
@@ -286,57 +329,67 @@ def batch_upsert_hni_to_sheet(
     correlation_id: str | None = None,
 ) -> dict[str, int]:
     """
-    Schreibt HNI-Profile per Batch-Upsert ins Sheet.
-    Dedupliziert per NAME|COMPANY-Key.
-    Schreibt NUR neue Zeilen (keine Einzel-Zell-Updates).
-    Returns: {added, skipped, total}
+    Echtes UPSERT: Existierende HNIs werden UPDATED (ganze Zeile ueberschrieben),
+    neue HNIs werden APPENDED. Keine Duplikate.
+    Returns: {updated, added, skipped, total}
     """
     cid = correlation_id or str(uuid.uuid4())
 
     if not profiles:
         logger.info("[%s] batch_upsert: 0 Profile — nichts zu tun.", cid)
-        return {"added": 0, "skipped": 0, "total": 0}
+        return {"updated": 0, "added": 0, "skipped": 0, "total": 0}
 
     ws = ensure_chad_sheet(spreadsheet_id, sheet_title, correlation_id=cid)
-    existing = _retry_get_all_values(ws)
+    col_map = verify_or_rebuild_headers(ws, CHAD_HEADERS)
+    _ = col_map
 
+    existing = _retry_get_all_values(ws)
+    data_rows = existing[1:] if len(existing) > 1 else []
+
+    key_to_row: dict[str, int] = {}
     seen_keys: set[str] = set()
-    for row in existing[1:]:
+    for idx, row in enumerate(data_rows):
         key = _match_key_from_chad(row)
         if key:
+            key_to_row[key] = idx + 2
             seen_keys.add(key)
 
-    new_rows: list[list[Any]] = []
-    skipped = 0
+    to_update: list[tuple[int, list[Any]]] = []
+    to_append: list[list[Any]] = []
+    updated = 0
+    added = 0
+
     for p in profiles:
         row = _hni_to_chad_row(p, correlation_id=cid)
         key = _match_key_from_chad(row)
-        if key in seen_keys:
-            skipped += 1
-            continue
-        seen_keys.add(key)
-        new_rows.append(row)
+        if key in key_to_row:
+            row_idx = key_to_row[key]
+            to_update.append((row_idx, row))
+            updated += 1
+        elif key not in seen_keys:
+            to_append.append(row)
+            seen_keys.add(key)
+            added += 1
 
-    if not new_rows:
-        logger.info(
-            "[%s] batch_upsert: %d gesamt, %d skippt, 0 neu.",
-            cid,
-            len(profiles),
-            skipped,
-        )
-        return {"added": 0, "skipped": skipped, "total": len(profiles)}
+    for row_idx, row_data in to_update:
+        range_str = f"A{row_idx}:K{row_idx}"
+        _retry_update(ws, range_str, [row_data])
 
-    _retry_append_rows(ws, new_rows)
-    time.sleep(_BATCH_DELAY_SECONDS)
+    if to_append:
+        _retry_append_rows(ws, to_append)
+
+    if to_update or to_append:
+        time.sleep(_BATCH_DELAY_SECONDS)
 
     logger.info(
-        "[%s] batch_upsert: %d gesamt, %d skippt, %d neu geschrieben.",
+        "[%s] batch_upsert: %d gesamt, %d updated, %d neu, %d skippt.",
         cid,
         len(profiles),
-        skipped,
-        len(new_rows),
+        updated,
+        added,
+        0,
     )
-    return {"added": len(new_rows), "skipped": skipped, "total": len(profiles)}
+    return {"updated": updated, "added": added, "skipped": 0, "total": len(profiles)}
 
 
 def upsert_single_hni(
@@ -348,7 +401,7 @@ def upsert_single_hni(
 ) -> bool:
     """
     Schreibt EIN HNI-Profil sofort ins Sheet (fuer Pipeline-Echtzeit-Upsert).
-    True = wurde geschrieben, False = bereits vorhanden (Duplikat).
+    True = wurde geschrieben/updated, False = Duplikat ohne Änderung.
     """
     result = batch_upsert_hni_to_sheet(
         [profile],
@@ -356,7 +409,7 @@ def upsert_single_hni(
         sheet_title=sheet_title,
         correlation_id=correlation_id,
     )
-    return result["added"] > 0
+    return (result["added"] + result["updated"]) > 0
 
 
 # ---------------------------------------------------------------------------

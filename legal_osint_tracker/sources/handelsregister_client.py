@@ -653,6 +653,8 @@ class HandelsregisterClient:
         self._last_search_url: str = ""
         self._logged_raw_search_response: bool = False
         self._proxy: Optional[dict[str, str]] = None
+        self._proxy_pool: list[dict[str, str]] = []
+        self._proxy_index: int = 0
         self._retry_count: int = 0
         self._load_proxy_config()
 
@@ -680,20 +682,57 @@ class HandelsregisterClient:
         _sleep_rate_limit(self._rate_last)
 
     def _load_proxy_config(self) -> None:
-        """Lädt Proxy-Konfiguration aus .env (BrightData)."""
+        """Lädt Proxy-Konfiguration aus .env (BrightData) + Fallback-Liste."""
         try:
             import os as _os
             from legal_osint_tracker.config.proxy import load_proxy_config
+            from legal_osint_tracker.config.config_loader import get_settings
 
+            self._proxy_pool = []
             pc = load_proxy_config()
             if pc.enabled and pc.is_configured:
-                self._proxy = {
-                    "http": pc.url,
-                    "https": pc.url,
-                }
-                logger.info("HandelsregisterClient: Proxy aktiviert.")
+                main = {"http": pc.url, "https": pc.url}
+                self._proxy = main
+                self._proxy_pool.append(main)
+                logger.info("HandelsregisterClient: BrightData-Proxy geladen.")
+
+            s = get_settings()
+            fallbacks = (s.get("proxy") or {}).get("fallback_proxy_list") or []
+            for fb in fallbacks:
+                if not isinstance(fb, dict):
+                    continue
+                host = fb.get("host", "")
+                port = fb.get("port", 0)
+                user = fb.get("user", "")
+                pwd = fb.get("password", "")
+                if host and port and user and pwd:
+                    url = f"http://{user}:{pwd}@{host}:{port}"
+                    entry = {"http": url, "https": url}
+                    self._proxy_pool.append(entry)
+            logger.info(
+                "HandelsregisterClient: %d Proxies im Pool.",
+                len(self._proxy_pool),
+            )
         except Exception:
             self._proxy = None
+            self._proxy_pool = []
+
+    def _rotate_proxy(self) -> None:
+        """Rotiert zum nächsten Proxy im Pool. Setzt ``self._proxy``."""
+        if not self._proxy_pool:
+            logger.warning(
+                "HandelsregisterClient: Kein Proxy-Pool — Rotation wirkungslos."
+            )
+            return
+        self._proxy_index = (self._proxy_index + 1) % len(self._proxy_pool)
+        self._proxy = self._proxy_pool[self._proxy_index]
+        proxy_host = self._proxy.get("http", "") if self._proxy else ""
+        logger.info(
+            "HandelsregisterClient: Proxy rotiert (%d/%d) — %s",
+            self._proxy_index + 1,
+            len(self._proxy_pool),
+            proxy_host.split("@")[-1] if "@" in proxy_host else proxy_host,
+        )
 
     def _go_extended_search_form(self, br: mechanize.Browser) -> bool:
         """Startseite → naviForm → erweiterte Suche (Maske ``form``)."""
@@ -770,11 +809,12 @@ class HandelsregisterClient:
             resp_code = getattr(resp, "code", 0)
             if resp_code == 429:
                 logger.warning(
-                    "Handelsregister HTTP 429 (Rate-Limit) — Schlafe 60s, rotiere Proxy."
+                    "Handelsregister HTTP 429 (Rate-Limit) — rotiere Proxy + 120s Cooldown."
                 )
                 self._retry_count += 1
+                self._rotate_proxy()
                 if self._retry_count <= HR_MAX_RETRIES:
-                    time.sleep(60)
+                    time.sleep(120)
                     return self.search_companies(
                         schlagwort=schlagwort,
                         bundesland=bundesland,

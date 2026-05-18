@@ -5,42 +5,67 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from collections.abc import MutableMapping
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from threading import local
+from typing import Any
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _LOG_FLAG = "_legal_osint_rotating_file_installed"
 _JSON_FLAG = "_legal_osint_json_file_installed"
 
-# Thread-local correlation_id für Cross-Cutting (Sheet-Export, Pipeline, Crawler).
 _tl = local()
 
 
 def set_correlation_id(cid: str | None = None) -> str:
-    """Setzt eine thread-lokale correlation_id. Gibt die ID zurück (neu oder existierend)."""
     c = cid or str(uuid.uuid4())
     _tl.correlation_id = c
     return c
 
 
 def get_correlation_id() -> str:
-    """Liefert die aktuelle correlation_id (oder neue UUID, falls keine gesetzt)."""
     return getattr(_tl, "correlation_id", None) or set_correlation_id()
+
+
+class CompanyContextAdapter(logging.LoggerAdapter):
+    """
+    Logger-Adapter der ``extra``-Dict in den Log-Record injected (company, register_nr).
+    ``_JsonFormatter`` merged diese Felder in die JSON-Zeile.
+    """
+
+    def process(
+        self, msg: str, kwargs: MutableMapping[str, Any]
+    ) -> tuple[str, MutableMapping[str, Any]]:
+        extra_src = (
+            kwargs.get("extra", {}) if isinstance(kwargs.get("extra"), dict) else {}
+        )
+        merged = {
+            "correlation_id": get_correlation_id(),
+            "company": self.extra.get("company", "") if self.extra else "",
+            "register_nr": self.extra.get("register_nr", "") if self.extra else "",
+            **extra_src,
+        }
+        kwargs["extra"] = merged
+        return msg, kwargs
 
 
 class _JsonFormatter(logging.Formatter):
     """Formatiert Log-Records als JSON-Zeilen (eine pro Record)."""
 
     def format(self, record: logging.LogRecord) -> str:
-        obj = {
+        obj: dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),
-            "correlation_id": get_correlation_id(),
+            "correlation_id": getattr(record, "correlation_id", get_correlation_id()),
         }
+        for key in ("company", "register_nr"):
+            val = getattr(record, key, None)
+            if val:
+                obj[key] = val
         if record.exc_info and record.exc_info[1]:
             obj["exception"] = str(record.exc_info[1])
         return json.dumps(obj, ensure_ascii=False, default=str)

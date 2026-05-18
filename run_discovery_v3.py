@@ -139,14 +139,20 @@ def _emit_score_debug(
 
 def _iter_companies(
     company_list: list[CompanyRecord],
+    *,
+    processed_set: frozenset[str] | None = None,
 ) -> list[CompanyRecord] | Any:
-    """Nutzt tqdm für Fortschrittsanzeige. Fallback: reine Liste."""
+    """Nutzt tqdm fuer Fortschrittsanzeige. Resume: filtert bereits verarbeitete."""
+    if processed_set:
+        remaining = [c for c in company_list if c.register_nr not in processed_set]
+    else:
+        remaining = list(company_list)
     try:
         from tqdm import tqdm
 
-        return tqdm(company_list, desc="Firmen (v3)", unit="firma")
+        return tqdm(remaining, desc="Firmen (v3)", unit="firma")
     except ImportError:
-        return company_list
+        return remaining
 
 
 def _score_to_json(score: LiquidityScore) -> str:
@@ -476,7 +482,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
 
     out_profiles: list[HNIProfile] = []
     to_db: list[tuple[CompanyRecord, float, str, HNIProfile]] = []
-    for c in _iter_companies(company_list):
+    for c in _iter_companies(company_list, processed_set=frozenset(processed_set)):
         d = hr.get_company_details(c.quelle_url) or {}
         c = c.model_copy(
             update={
@@ -790,7 +796,7 @@ def _parse() -> DiscoveryV3Config:
         help="Name des Worksheet-Tabs fuer Echtzeit-Upsert (default: HNI_Leads)",
     )
     a = p.parse_args()
-    return DiscoveryV3Config(
+    cfg = DiscoveryV3Config(
         schlagwort=a.schlagwort,
         homeowner_file=Path(a.homeowner_file) if a.homeowner_file else None,
         min_score=a.min_score,
@@ -811,6 +817,12 @@ def _parse() -> DiscoveryV3Config:
         real_time_sheet=bool(a.real_time_sheet),
         sheet_title=str(a.sheet_title).strip(),
     )
+    if cfg.dry_run and cfg.real_time_sheet:
+        raise ValueError(
+            "--dry-run und --real-time-sheet sind nicht kombinierbar. "
+            "Dry-Run schreibt NICHTS ins Sheet."
+        )
+    return cfg
 
 
 def main() -> int:

@@ -20,6 +20,20 @@ logger = logging.getLogger(__name__)
 BA_HTTP_TIMEOUT_SEC = 30
 BA_PLAYWRIGHT_TIMEOUT_MS = 30000
 
+_BA_CAPTCHA_KEYWORDS: tuple[str, ...] = (
+    "captcha",
+    "recaptcha",
+    "g-recaptcha",
+    "hcaptcha",
+    "cloudflare",
+    "cf-challenge",
+    "access denied",
+    "bot-detection",
+    "are you a robot",
+    "verify you are human",
+    "sicherheitsabfrage",
+)
+
 FALLBACK_SELECTORS: tuple[str, ...] = (
     ".result_container",
     ".publikation_container",
@@ -169,6 +183,13 @@ class BundesanzeigerClient:
             )
         return out
 
+    def _detect_captcha(self, html: str | None) -> bool:
+        """True wenn die Antwort auf ein CAPTCHA / Bot-Protection hindeutet."""
+        if not html:
+            return False
+        low = html.lower()
+        return any(kw in low for kw in _BA_CAPTCHA_KEYWORDS)
+
     def _fetch_via_playwright(self, company_name: str) -> list[str]:
         """
         Level 2: Playwright-Crawler für die gerenderte BA-Suche (JavaScript).
@@ -202,9 +223,26 @@ class BundesanzeigerClient:
                 whisper_model=wmodel,
             )
             n = max(5, int(self._page_limit) * 5)
-            return crawler.search_by_company(company_name, max_results=min(n, 25))
+            texts = crawler.search_by_company(company_name, max_results=min(n, 25))
+            for t in texts:
+                if self._detect_captcha(t):
+                    logger.warning(
+                        "BA CAPTCHA/Bot-Protection in Playwright-Fetch erkannt — ueberspringe %s.",
+                        company_name,
+                    )
+                    return []
+            return texts
         except Exception as exc:
-            logger.warning("BA Playwright-Fallback fehlgeschlagen: %s", exc)
+            msg = str(exc).lower()
+            if any(
+                kw in msg for kw in ("captcha", "timeout", "recaptcha", "cloudflare")
+            ):
+                logger.warning(
+                    "BA Playwright-Fallback: CAPTCHA/Timeout bei '%s' — ueberspringe.",
+                    company_name,
+                )
+            else:
+                logger.warning("BA Playwright-Fallback fehlgeschlagen: %s", exc)
             return []
 
     def _fetch_via_http(self, company_name: str) -> list[str]:
@@ -228,6 +266,12 @@ class BundesanzeigerClient:
         try:
             resp = session.get(url, timeout=BA_HTTP_TIMEOUT_SEC)
             resp.raise_for_status()
+            if self._detect_captcha(resp.text):
+                logger.warning(
+                    "BA HTTP-Fallback: CAPTCHA/Bot-Protection bei '%s' — ueberspringe.",
+                    company_name,
+                )
+                return []
             soup = BeautifulSoup(resp.text, "html.parser")
             return self._extract_texts(soup)
         except Exception as exc:
