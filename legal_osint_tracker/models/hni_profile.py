@@ -53,6 +53,7 @@ class HNIProfile(BaseModel):
     # BA-Intent 0–1; OLF-Tier-String (HOT/WARM/POOL/DISCARD) nach Klassifikation
     ba_intent_score: float = 0.0
     olf_tier: Optional[str] = None
+    risk_score: float = 0.0
     created_at: datetime = Field(default_factory=_utcnow)
 
 
@@ -70,6 +71,7 @@ def _better_olf_tier(x: Optional[str], y: Optional[str]) -> Optional[str]:
 
 def merge_profiles(a: HNIProfile, b: HNIProfile) -> HNIProfile:
     """Vereinigt zwei Profile derselben Entität: Vereinigung der Listen, Maximum der Scores."""
+
     def _longer_text(x: Optional[str], y: Optional[str]) -> Optional[str]:
         sx = (x or "").strip()
         sy = (y or "").strip()
@@ -117,5 +119,6 @@ def merge_profiles(a: HNIProfile, b: HNIProfile) -> HNIProfile:
         confidence=max(a.confidence, b.confidence),
         ba_intent_score=max(a.ba_intent_score, b.ba_intent_score),
         olf_tier=_better_olf_tier(a.olf_tier, b.olf_tier),
+        risk_score=max(a.risk_score, b.risk_score),
         created_at=min(a.created_at, b.created_at),
     )

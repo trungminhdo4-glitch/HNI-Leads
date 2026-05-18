@@ -327,6 +327,7 @@ def upsert_buyer_leads_v3(
                 hni.role,
                 hni.hinweis,
                 hni.entity_subtype,
+                float(hni.risk_score),
             )
         )
     if dry_run:
@@ -344,8 +345,8 @@ def upsert_buyer_leads_v3(
                 ansprechpartner_hash,
                 luxury_score, luxury_signals, confidence, entity_type, insolvenz_flag,
                 olf_tier, ba_intent_score,
-                exit_value_eur, exit_event, company_affiliation, role, hinweis, entity_subtype
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                exit_value_eur, exit_event, company_affiliation, role, hinweis, entity_subtype, risk_score
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(register_nr) DO UPDATE SET
                 firmenname=excluded.firmenname,
                 geschaeftsfuehrer=COALESCE(excluded.geschaeftsfuehrer, buyer_leads.geschaeftsfuehrer),
@@ -375,7 +376,8 @@ def upsert_buyer_leads_v3(
                 company_affiliation=excluded.company_affiliation,
                 role=excluded.role,
                 hinweis=excluded.hinweis,
-                entity_subtype=excluded.entity_subtype
+                entity_subtype=excluded.entity_subtype,
+                risk_score=COALESCE(excluded.risk_score, buyer_leads.risk_score)
             """,
             sql_rows,
         )
@@ -605,6 +607,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 news_crawler = _get_news_crawler()
                 articles = news_crawler.fetch_for_company(c2.firmenname)
                 risk_score = company_risk_score(articles)
+                hni0 = hni0.model_copy(update={"risk_score": float(risk_score)})
                 if risk_score > 0.3:
                     logger.warning(
                         "RISIKO: %s risk_score=%.2f (%d Artikel)",

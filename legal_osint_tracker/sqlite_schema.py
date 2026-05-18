@@ -57,6 +57,8 @@ def ensure_buyer_leads_hni_profile_columns(db_path: Path | str) -> None:
             ("northdata_shareholders", "TEXT"),
             ("lobby_interests", "TEXT"),
             ("baukultur_involved", "INTEGER"),
+            ("risk_score", "REAL"),
+            ("last_news_check", "TEXT"),
         ):
             if col in have:
                 continue

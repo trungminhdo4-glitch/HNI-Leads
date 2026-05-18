@@ -127,8 +127,7 @@ class CompanyGraph:
     ) -> list[dict]:
         """
         Findet alle Firmen im Umkreis von max_depth Hops.
-        Hops: GF→Firma, Gesellschafter→Firma.
-        Returns [{"firmenname": str, "register_nr": str, "distance": int}, ...]
+        Fallback auf SQLite (gleicher GF = Verbindung) wenn Kùzu leer ist.
         """
         try:
             rows = self._conn.run(
@@ -164,10 +163,66 @@ class CompanyGraph:
                 """,
                 {"rn": register_nr},
             )
-            return [dict(r) for r in rows]
+            results = [dict(r) for r in rows]
+            if results:
+                return results
         except Exception as exc:
             logger.debug("find_connected_companies (depth=%d): %s", max_depth, exc)
+
+        # SQLite Fallback: gleicher Geschaeftsfuehrer = Verbindung
+        return self._sqlite_connected_fallback(register_nr)
+
+    def _sqlite_connected_fallback(self, register_nr: str) -> list[dict]:
+        """Fallback: SQLite-Abfrage nach Firmen mit gleichem GF."""
+        import sqlite3
+        from pathlib import Path
+
+        db_path = Path(__file__).resolve().parent.parent.parent / "buyer_leads.db"
+        if not db_path.exists():
             return []
+
+        with sqlite3.connect(str(db_path)) as conn:
+            cur = conn.execute(
+                "SELECT geschaeftsfuehrer, firmenname FROM buyer_leads WHERE register_nr = ?",
+                (register_nr,),
+            )
+            row = cur.fetchone()
+            if not row or not row[0]:
+                return []
+
+            gf_raw = str(row[0]).strip()
+            gf_parts = re.split(r"[;,]", gf_raw)
+            results: list[dict] = []
+            seen_regs: set[str] = {register_nr}
+
+            for part in gf_parts:
+                name = part.split(",")[0].strip() if "," in part else part.strip()
+                if len(name) < 4 or name.lower() in (
+                    "bestellt",
+                    "allein",
+                    "ein",
+                    "und",
+                ):
+                    continue
+
+                cur2 = conn.execute(
+                    "SELECT firmenname, register_nr, rechtsform FROM buyer_leads "
+                    "WHERE geschaeftsfuehrer LIKE ? AND register_nr != ?",
+                    (f"%{name}%", register_nr),
+                )
+                for r in cur2.fetchall():
+                    reg = str(r[1] or "").strip()
+                    if reg and reg not in seen_regs:
+                        seen_regs.add(reg)
+                        results.append(
+                            {
+                                "firmenname": str(r[0] or ""),
+                                "register_nr": reg,
+                                "rechtsform": str(r[2] or ""),
+                                "distance": 1,
+                            }
+                        )
+            return results
 
     def suggest_related_hnis(self, register_nr: str, depth: int = 2) -> list[dict]:
         """
