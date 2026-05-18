@@ -150,6 +150,7 @@ class DiscoveryV3Config:
     enable_graph: bool
     graph_depth: int
     include_ubo: bool
+    include_harvest_emails: bool
     skip_enrichment: bool
     min_confidence: float
     debug_scores: bool
@@ -377,7 +378,7 @@ def upsert_buyer_leads_v3(
                 olf_tier, ba_intent_score,
                 exit_value_eur, exit_event, company_affiliation, role, hinweis, entity_subtype, risk_score,
                 is_natural_person, asset_holding_company, luxury_buyer_signal, hni_trust_score
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(register_nr) DO UPDATE SET
                 firmenname=excluded.firmenname,
                 geschaeftsfuehrer=COALESCE(excluded.geschaeftsfuehrer, buyer_leads.geschaeftsfuehrer),
@@ -660,6 +661,75 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 "ASSET HOLDING: %s — Vermoegensverwaltende GmbH, UBO empfohlen.",
                 c2.firmenname,
             )
+
+        # UBO Search: Transparenzregister nach wirtschaftlich Berechtigten
+        ubo_records = 0
+        if cfg.include_ubo and not cfg.dry_run:
+            try:
+                from legal_osint_tracker.crawlers.transparenzregister import (
+                    TransparenzregisterCrawler,
+                )
+
+                ubo_crawler = TransparenzregisterCrawler()
+                ubos = ubo_crawler.search_ubo(
+                    str(c2.register_nr or ""), str(c2.firmenname)
+                )
+                if ubos:
+                    import sqlite3 as _sql
+
+                    _conn = _sql.connect(str(db_path))
+                    for u in ubos:
+                        _conn.execute(
+                            "INSERT INTO ubo (company_name, register_nr, ubo_name, ubo_share, "
+                            "ubo_residence_city, ubo_nationality, source_url, found_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                u.company_name,
+                                u.register_nr,
+                                u.ubo_name,
+                                u.ubo_share,
+                                u.ubo_residence_city,
+                                u.ubo_nationality,
+                                u.source_url,
+                                u.found_at.isoformat()
+                                if getattr(u, "found_at", None)
+                                else "",
+                            ),
+                        )
+                        ubo_records += 1
+                    _conn.commit()
+                    _conn.close()
+                    logger.info(
+                        "UBO: %d wirtschaftlich Berechtigte fuer %s gefunden.",
+                        ubo_records,
+                        c2.firmenname,
+                    )
+            except Exception:
+                logger.debug("UBO-Suche fehlgeschlagen fuer %s", c2.firmenname)
+
+        # EmailHarvester: Zusaetzliche E-Mails via DDG-Suche
+        discovered_emails = ""
+        if cfg.include_harvest_emails and not cfg.dry_run:
+            try:
+                from scripts.external.theharvester_wrapper import EmailHarvester
+
+                harvester = EmailHarvester()
+                results = harvester.harvest(
+                    str(c2.firmenname),
+                    str(getattr(c2, "website", "") or ""),
+                    max_results=5,
+                )
+                emails_found = [r.email for r in results if r.email]
+                if emails_found:
+                    discovered_emails = ", ".join(emails_found[:3])
+                    logger.info(
+                        "EMAILS: %d gefunden fuer %s — %s",
+                        len(emails_found),
+                        c2.firmenname,
+                        discovered_emails[:60],
+                    )
+            except Exception:
+                logger.debug("EmailHarvester fehlgeschlagen fuer %s", c2.firmenname)
 
         # Palantir Enrichment: Negativ-News (Risiko) + Graph (Netzwerk)
         risk_score = 0.0
@@ -963,6 +1033,11 @@ def _parse() -> DiscoveryV3Config:
         action="store_true",
         help="Transparenzregister UBO-Abfrage (wirtschaftlich Berechtigte)",
     )
+    p.add_argument(
+        "--harvest-emails",
+        action="store_true",
+        help="EmailHarvester: DDG-Suche nach alternativen Firmen-E-Mails",
+    )
     p.add_argument("--skip-enrichment", action="store_true")
     p.add_argument(
         "--resume",
@@ -1001,6 +1076,7 @@ def _parse() -> DiscoveryV3Config:
         enable_graph=bool(a.enable_graph),
         graph_depth=int(a.graph_depth),
         include_ubo=bool(a.include_ubo),
+        include_harvest_emails=bool(a.harvest_emails),
         skip_enrichment=bool(a.skip_enrichment),
         min_confidence=float(a.min_confidence),
         debug_scores=bool(a.debug_scores),

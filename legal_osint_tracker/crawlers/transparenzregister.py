@@ -20,7 +20,7 @@ from legal_osint_tracker.sources.http_retry import with_retry
 
 logger = logging.getLogger(__name__)
 
-_TR_SEARCH_URL = "https://www.transparenzregister.de/trefferliste"
+_TR_SEARCH_URL = "https://www.transparenzregister.de/tp/ergebnis"
 _TIMEOUT_SEC = 20
 _REQUEST_DELAY_SEC = 4.0
 
