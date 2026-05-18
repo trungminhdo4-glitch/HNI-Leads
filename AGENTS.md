@@ -139,12 +139,33 @@ pytest tests/ -v -k "test_liquidity"  # einzelne Test-Suite
 | `KeyError` im Bundesanzeiger | DOM-Änderung auf BA-Seite | Selektoren in `bundesanzeiger.py:BA_PLAYWRIGHT_SELECTORS` aktualisieren |
 | Pipeline bricht ab bei Firma N | Einzelne Firma wirft Exception | `--resume` nutzen → überspringt bereits verarbeitete |
 
-## Commit-Konvention
-```
-chad: <kurze Beschreibung der Änderung>
-```
+## Chad Batch Mode (Overnight)
 
-## Chad Fixes v2 (2026-05-18)
+### run_overnight_hni.ps1
+```powershell
+.\run_overnight_hni.ps1 -MaxPerKeyword 15 -PauseSeconds 120 -Resume
+```
+- 8 Suchbegriffe (Immobilien, Bau, Projektentwicklung...)
+- 15 Firmen pro Keyword, 120s Pause zwischen Keywords (429-Schutz)
+- Error-Handling: Ein Keyword-Crash stoppt nicht den Batch
+- `-Resume`: Überspringt bereits verarbeitete Firmen
+
+### run_impressum_backfill.py
+```powershell
+python run_impressum_backfill.py --all --real-time-sheet --limit 50
+```
+- Liest alle Leads ohne Telefon aus `buyer_leads.db`
+- Führt NUR Impressum-Scraper aus (kein HR/BA)
+- 2.5s Delay zwischen Requests (Rate-Limit)
+- Schreibt gefundene Telefonnummern in DB + Sheet
+
+## Chad Fill Status (2026-05-18)
+| Tab | Zeilen | Telefon |
+|---|---|---|
+| HNI_Leads | 50 | 3 |
+| OLF_WARM | 38 | — |
+| OLF_POOL | 2 | — |
+| DB total | 50 | 3 |
 
 ### Fix 1: Dry-Run + Real-Time-Sheet = ValueError
 - `run_discovery_v3.py::_parse()`: `--dry-run` + `--real-time-sheet` kombiniert wirft `ValueError`.
