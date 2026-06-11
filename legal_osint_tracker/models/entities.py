@@ -31,6 +31,7 @@ class ImpressumData(BaseModel):
     telefon: Optional[str] = None
     email: Optional[str] = None
     ansprechpartner: Optional[str] = None
+    ansprechpartner_hash: Optional[str] = None
     adresse: Optional[str] = None
     scrape_erfolgreich: bool = False
     fehler: Optional[str] = None
@@ -69,6 +70,7 @@ class CompanyRecord(BaseModel):
     unternehmensgegenstand: Optional[str] = None
     stammkapital_eur: Optional[float] = None
     ansprechpartner: Optional[str] = None
+    ansprechpartner_hash: Optional[str] = None
 
 
 class MAListingRecord(BaseModel):

@@ -1,9 +1,12 @@
 # Kùzu: eingebettete Graph-DB (lokale Datei). Einfachste Lösung: kein separater Dienst, kein Bolt.
+# Cypher: Kùzu unterstützt kein Neo4j-``type(r)`` für Kantenvariablen — Relationstypen sind feste Tabellen
+# (siehe _REL_DDL); Aggregation pro Typ erfolgt über getrennte MATCH()-[:REL]->()-Abfragen.
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
+import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, List, Optional, Union
 
@@ -89,26 +92,55 @@ def _connection_has_incompatible_company_schema(conn: kuzu.Connection) -> bool:
         raise
 
 
-def migrate_schema_if_legacy(database_file: Path) -> None:
+class LegacySchemaDetected(Exception):
+    """Graph-Datei nutzt ein veraltetes Schema; Löschen nur mit ``reset_graph=True`` / ``--reset-graph``."""
+
+    pass
+
+
+def migrate_schema_if_legacy(database_file: Path, *, reset_graph: bool = False) -> None:
     """
-    Entfernt eine lokale Kùzu-Datei mit veraltetem Schema (v. a. HAT_GESCHAEFTSFUEHRER),
-    damit setup_schema() ein sauberes IST_GESCHAEFTSFUEHRER / IST_GESELLSCHAFTER-Schema anlegt.
+    Erkennt veraltetes Schema (HAT_GESCHAEFTSFUEHRER oder inkompatible Company-Properties).
+
+    Ohne ``reset_graph=True``: klare WARNING + ``LegacySchemaDetected`` — **kein** automatisches Löschen.
+    Mit ``reset_graph=True``: Datei wird entfernt, damit ``setup_schema()`` neu anlegen kann.
     """
     if not database_file.is_file():
         return
     db = kuzu.Database(str(database_file))
     conn = kuzu.Connection(db)
     try:
-        legacy = _connection_has_legacy_geschaeftsfuehrer_rel(conn) or _connection_has_incompatible_company_schema(conn)
+        legacy_gf = _connection_has_legacy_geschaeftsfuehrer_rel(conn)
+        legacy_co = _connection_has_incompatible_company_schema(conn)
     finally:
         conn.close()
         del conn, db
-    if not legacy:
+    if not legacy_gf and not legacy_co:
         return
+    issues: list[str] = []
+    if legacy_gf:
+        issues.append("legacy relationship HAT_GESCHAEFTSFUEHRER (Company→Person)")
+    if legacy_co:
+        issues.append(
+            "Company node schema incompatible (missing bilanzsumme_eur, quelle_url, and/or geschaeftsfuehrer)"
+        )
+    detail = "; ".join(issues)
+    if not reset_graph:
+        logger.warning(
+            "Kùzu legacy schema detected at %s: %s. Automatic deletion is disabled. "
+            "Pass reset_graph=True to KuzuConnector, CLI --reset-graph, or set kuzu.reset_graph / "
+            "KUZU_RESET_GRAPH=1, then retry.",
+            database_file,
+            detail,
+        )
+        raise LegacySchemaDetected(
+            f"Legacy Kùzu schema at {database_file}: {detail}. "
+            "Remove the file manually or re-open with reset_graph=True / --reset-graph."
+        )
     logger.warning(
-        "Kùzu-Schema veraltet (HAT_GESCHAEFTSFUEHRER). Datei %s wird gelöscht und "
-        "beim nächsten Zugriff neu angelegt — siehe README (Breaking Change).",
+        "reset_graph=True: removing legacy Kùzu file %s (%s)",
         database_file,
+        detail,
     )
     try:
         database_file.unlink()
@@ -134,6 +166,9 @@ _NODE_DDL: List[str] = [
         veroeffentlichungsdatum STRING,
         liquiditaet_score DOUBLE,
         geschaeftsfuehrer STRING,
+        olf_tier STRING,
+        liquidity_score DOUBLE,
+        ba_intent_score DOUBLE,
         PRIMARY KEY(register_nr)
     )""",
     """CREATE NODE TABLE Holding(
@@ -211,13 +246,15 @@ _REL_DDL: List[str] = [
     "CREATE REL TABLE HAT_KAUFINTERESSE( FROM Person TO MAListing, score DOUBLE );",
     "CREATE REL TABLE HAT_PROFIL( FROM Company TO HNIProfile );",
     "CREATE REL TABLE IST_EIGENTUEMER( FROM HNIProfile TO HNIProfile );",
+    "CREATE REL TABLE IST_UBO_VON( FROM UBOPerson TO Company );",
 ]
 
 
 class KuzuConnector:
-    def __init__(self, db_path: str):
+    def __init__(self, db_path: str, *, reset_graph: bool = False):
         self._configured = db_path
         self._path = resolve_kuzu_database_path(db_path)
+        self._reset_graph = bool(reset_graph)
         self._db: Optional[kuzu.Database] = None
         self._conn: Optional[kuzu.Connection] = None
         self._auto_schema: bool = True
@@ -227,11 +264,12 @@ class KuzuConnector:
         return self._path
 
     def __enter__(self) -> "KuzuConnector":
-        migrate_schema_if_legacy(self._path)
+        migrate_schema_if_legacy(self._path, reset_graph=self._reset_graph)
         self._db = kuzu.Database(str(self._path))
         self._conn = kuzu.Connection(self._db)
         if self._auto_schema:
             self.setup_schema()
+            self._ensure_company_lead_property_columns()
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
@@ -277,6 +315,78 @@ class KuzuConnector:
     def setup_schema(self) -> None:
         for sql in _NODE_DDL + _REL_DDL:
             self._exec_safe(sql)
+
+    def _ensure_company_lead_property_columns(self) -> None:
+        """
+        Bestehende DBs: ALTER ADD für OLF-/Lead-Spiegel — ignoriert „Spalte existiert“.
+        Neu angelegte Tabellen aus _NODE_DDL enthalten die Felder bereits.
+        """
+        for stmt in (
+            "ALTER TABLE Company ADD olf_tier STRING",
+            "ALTER TABLE Company ADD liquidity_score DOUBLE",
+            "ALTER TABLE Company ADD ba_intent_score DOUBLE",
+        ):
+            try:
+                self._execute(stmt, {})
+            except RuntimeError as e:
+                msg = str(e).lower()
+                if _is_existing_schema_error(msg):
+                    continue
+                if "cannot add" in msg and "already" in msg:
+                    continue
+                if "duplicate" in msg:
+                    continue
+                if "already exists" in msg:
+                    continue
+                logger.debug("ALTER optional column skipped: %s (%s)", stmt, e)
+
+    def sync_company_lead_columns_from_buyer_leads_sqlite(self, sqlite_path: Path) -> int:
+        """
+        Spiegelt ``buyer_leads`` (OLF/Liquidität/BA-Intent) auf ``Company``-Knoten mit gleichem ``register_nr``.
+
+        Ohne passende SQLite-Zeilen oder ohne Company-Knoten bleiben die Graph-Felder leer — das ist erwartbar,
+        wenn die Pipeline nur den Graph ohne v3-SQLite-Lauf füllt.
+        """
+        p = Path(sqlite_path)
+        if not p.is_file():
+            return 0
+        n = 0
+        with sqlite3.connect(p) as con:
+            con.row_factory = sqlite3.Row
+            cur = con.execute(
+                """
+                SELECT register_nr, liquidity_score, olf_tier, ba_intent_score
+                FROM buyer_leads
+                WHERE register_nr IS NOT NULL AND TRIM(register_nr) != ''
+                """
+            )
+            rows = cur.fetchall()
+        for row in rows:
+            reg = str(row["register_nr"]).strip()
+            if not reg:
+                continue
+            liq = row["liquidity_score"]
+            liq_f = float(liq) if liq is not None else 0.0
+            ba = row["ba_intent_score"]
+            ba_f = float(ba) if ba is not None else 0.0
+            tier = row["olf_tier"]
+            tier_s = (str(tier).strip() if tier is not None else "") or ""
+            self.execute_write(
+                """
+                MATCH (c:Company { register_nr: $register_nr })
+                SET c.liquidity_score = $liquidity_score,
+                    c.ba_intent_score = $ba_intent_score,
+                    c.olf_tier = $olf_tier
+                """,
+                {
+                    "register_nr": reg,
+                    "liquidity_score": liq_f,
+                    "ba_intent_score": ba_f,
+                    "olf_tier": tier_s,
+                },
+            )
+            n += 1
+        return n
 
     def upsert_hni_profile(self, profile: "HNIProfile") -> None:
         """Schreibt/aktualisiert einen HNIProfile-Knoten; ``profile_id`` = SHA-256 des Schlüsselstrings."""
