@@ -27,8 +27,10 @@ import pytest
 
 # HNI-Leads muss im Pfad sein
 sys.path.insert(0, str(Path(__file__).parent.parent))
-# shared_contracts muss installiert sein
+# shared_contracts muss installiert sein (optional)
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "shared_contracts"))
+
+pytest.importorskip("shared_contracts", reason="optional shared_contracts (pip install -e ./shared_contracts)")
 
 from run_osint_batch import (
     ParsingError,

@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from crawlers.bundesanzeiger import BundesanzeigerCrawler
+from legal_osint_tracker.crawlers.bundesanzeiger import BundesanzeigerCrawler
 
 
 # ---------------------------------------------------------------------------
@@ -141,11 +141,7 @@ MISSING_DATE_HTML = """
 
 @pytest.fixture
 def crawler() -> BundesanzeigerCrawler:
-    with patch("crawlers.bundesanzeiger.get_nlp_model", return_value=None), \
-         patch("crawlers.bundesanzeiger.urllib.robotparser.RobotFileParser.read"):
-        c = BundesanzeigerCrawler(headless=True)
-        c.nlp = None
-        return c
+    return BundesanzeigerCrawler(headless=True)
 
 
 # ---------------------------------------------------------------------------
@@ -263,7 +259,7 @@ class TestScanRecentPublicationsMaxPages:
         crawler.rp.can_fetch.return_value = True  # robots.txt erlaubt Crawling
 
         with patch.object(crawler, "_parse_broad_scan", return_value=[]) as mock_parse, \
-             patch("crawlers.bundesanzeiger.sync_playwright") as mock_pw:
+             patch("legal_osint_tracker.crawlers.bundesanzeiger.sync_playwright") as mock_pw:
             mock_browser = MagicMock()
             mock_page = MagicMock()
             mock_page.content.return_value = EMPTY_RESULT_HTML
@@ -293,7 +289,7 @@ class TestScanRecentPublicationsMaxPages:
 
     def test_unknown_kategorie_skipped(self, crawler):
         """Unbekannte Kategorie-Schlüssel werden übersprungen, kein Crash."""
-        with patch("crawlers.bundesanzeiger.sync_playwright") as mock_pw:
+        with patch("legal_osint_tracker.crawlers.bundesanzeiger.sync_playwright") as mock_pw:
             mock_browser = MagicMock()
             mock_page = MagicMock()
             mock_page.content.return_value = EMPTY_RESULT_HTML

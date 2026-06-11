@@ -17,7 +17,7 @@ def test_kuzu_minimal_query(tmp_path):
 
 def test_migrate_schema_if_legacy_no_file(tmp_path):
     p = tmp_path / "nonexistent.kuzu"
-    migrate_schema_if_legacy(p)
+    migrate_schema_if_legacy(p, reset_graph=False)
 
 
 def test_resolve_kuzu_dir_gets_file(tmp_path, monkeypatch):

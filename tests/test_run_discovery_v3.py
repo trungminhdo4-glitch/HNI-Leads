@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -94,10 +95,77 @@ def test_dry_run_returns_hni_list(monkeypatch: pytest.MonkeyPatch) -> None:
         skip_enrichment=False,
         min_confidence=0.1,
         debug_scores=False,
+        resume=False,
     )
     out = run_pipeline(rcfg)
     assert len(out) == 1
     assert isinstance(out[0], HNIProfile)
+
+
+def test_resume_skips_processed_register_nrs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    c_done = _company()
+    c_todo = c_done.model_copy(
+        update={"register_nr": "HRB 888 B", "firmenname": "OtherCo GmbH", "quelle_url": "https://hr.example/y"}
+    )
+    state_file = tmp_path / "discovery_v3_state.json"
+    state_file.write_text(
+        '{"run_id":"test-run","processed":["HRB 999"],"last_register_nr":"HRB 999","timestamp":"2026-01-01T00:00:00"}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DISCOVERY_STATE_PATH", str(state_file.resolve()))
+
+    calls: list[str] = []
+
+    class HR:
+        def search_companies(self, *a, **k):
+            return [c_done, c_todo]
+
+        def get_company_details(self, url: str):
+            calls.append(url)
+            return {}
+
+    class BA:
+        def __init__(self, *a, **k):
+            pass
+
+        def get_reports(self, *a, **k):
+            return []
+
+    def _fake_liq_score(self, comp, anns):
+        return _liq()
+
+    monkeypatch.setattr(v3, "HandelsregisterClient", lambda: HR())
+    monkeypatch.setattr(v3, "BundesanzeigerClient", BA)
+    monkeypatch.setattr(v3.LiquidityScorer, "score", _fake_liq_score)
+    monkeypatch.setattr(v3, "upsert_buyer_leads_v3", lambda *a, **k: 0)
+    monkeypatch.setattr(v3, "ensure_buyer_leads_hni_profile_columns", lambda *a, **k: None)
+    monkeypatch.setattr(v3, "get_buyer_leads_db_path", lambda: tmp_path / "buyer.db")
+    import run_discovery_v2 as v2mod
+
+    monkeypatch.setattr(v2mod, "ensure_discovery_v2_schema", lambda *a, **k: None)
+
+    rcfg = DiscoveryV3Config(
+        schlagwort="X",
+        homeowner_file=None,
+        min_score=0.0,
+        max_results=5,
+        skip_insolvenz=True,
+        dry_run=False,
+        output="sqlite",
+        bundesland="Berlin",
+        ba_page_limit=1,
+        skip_impressum=True,
+        include_exits=False,
+        include_foundations=False,
+        include_northdata=False,
+        skip_enrichment=False,
+        min_confidence=0.1,
+        debug_scores=False,
+        resume=True,
+    )
+    run_pipeline(rcfg)
+    assert len(calls) == 1
+    assert calls[0] == c_todo.quelle_url
 
 
 def test_min_score_filter_unit() -> None:
@@ -183,6 +251,7 @@ def test_ba_intent_in_sources_and_aggregate(mock_an_cls, mock_agg, monkeypatch: 
         skip_enrichment=False,
         min_confidence=0.1,
         debug_scores=False,
+        resume=False,
     )
     out = run_pipeline(rcfg)
     assert len(out) == 1

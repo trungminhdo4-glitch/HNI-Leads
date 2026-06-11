@@ -53,3 +53,33 @@ def test_dub_record_validation():
     """
     rows = DUBCrawler(delay_seconds=0).parse_dub_html(low_html)
     assert rows == []
+
+
+def test_dub_zero_results_logs_warning(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(
+        DUBCrawler,
+        "_load_dynamic_html",
+        lambda self, url, wait_selectors: "<html><body></body></html>",
+    )
+    caplog.set_level("WARNING")
+    out = DUBCrawler(delay_seconds=0, debug_dub=False).crawl()
+    assert out == []
+    assert any("DUB crawl produced 0 listings" in r.message for r in caplog.records)
+
+
+def test_dub_zero_with_debug_dub_writes_dump(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        DUBCrawler,
+        "_load_dynamic_html",
+        lambda self, url, wait_selectors: "<html><body></body></html>",
+    )
+
+    def _stub_dump(self: DUBCrawler) -> None:
+        self._artifacts_dir.mkdir(parents=True, exist_ok=True)
+        (self._artifacts_dir / "dub_dump_test.html").write_text("<html/>", encoding="utf-8")
+
+    monkeypatch.setattr(DUBCrawler, "_dump_dub_debug", _stub_dump)
+    c = DUBCrawler(delay_seconds=0, debug_dub=True, artifacts_dir=tmp_path)
+    assert c.crawl() == []
+    assert (tmp_path / "dub_dump_test.html").is_file()
+    assert (tmp_path / "dub_dump_test.html").read_text(encoding="utf-8") == "<html/>"
