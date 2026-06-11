@@ -58,6 +58,9 @@ gelbeseiten_debug.html
 *.csv
 data/
 tr_*.html
+scripts/artifacts/
+scripts/e2e_*.txt
+scripts/whisper_config_test_out.txt
 
 # Pre-commit
 .pre-commit-cache/
