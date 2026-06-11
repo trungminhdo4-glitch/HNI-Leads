@@ -4,14 +4,24 @@ Zentrale Orchestrierung: Crawler → Kùzu → Scoring → Google Sheets.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
-from legal_osint_tracker.config.config_loader import merge_settings_for_pipeline
+from legal_osint_tracker.config.config_loader import (
+    get_buyer_leads_db_path,
+    get_kuzu_reset_graph,
+    merge_settings_for_pipeline,
+)
 from legal_osint_tracker.crawlers.bundesanzeiger import run as bundesanzeiger_run
 from legal_osint_tracker.crawlers.dub_crawler import DUBCrawler
+from legal_osint_tracker.crawlers.exit_crawler import ExitCrawler
+from legal_osint_tracker.crawlers.foundation_crawler import FoundationCrawler
 from legal_osint_tracker.crawlers.nexxt_change_crawler import NexxtChangeCrawler
-from legal_osint_tracker.models.entities import CompanyRecord
+from legal_osint_tracker.logging_setup import ensure_project_file_logging
+from legal_osint_tracker.models.entities import CompanyRecord, PressArticle
 from legal_osint_tracker.models.kuzu_connector import KuzuConnector
 from legal_osint_tracker.pipelines.cross_reference import CrossReferenceConfig, CrossReferenceMatcher
 from legal_osint_tracker.pipelines.graph_builder import GraphBuilder
@@ -23,6 +33,7 @@ from legal_osint_tracker.pipelines.lead_sheet import (
     export_person_leads,
 )
 from legal_osint_tracker.pipelines.liquidity_scorer import LiquidityScorer
+from legal_osint_tracker.sources.northdata_client import NorthDataClient
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +68,7 @@ def run_full_pipeline(config: Optional[Dict[str, Any]] = None) -> PipelineResult
     7. Property-Matching (Sheet-Spalten)
     8. Sheet-Export (Batch: Kùzu → Leads inkl. Dashboard-Felder)
     """
+    ensure_project_file_logging()
     cfg = merge_settings_for_pipeline(config)
     res = PipelineResult()
     src = cfg.get("sources") or {}
@@ -123,7 +135,8 @@ def run_full_pipeline(config: Optional[Dict[str, Any]] = None) -> PipelineResult
     person_tab = gs.get("personen_leads_worksheet") or "Personen-Leads"
 
     try:
-        with KuzuConnector(db_path) as db:
+        reset_g = get_kuzu_reset_graph(cfg)
+        with KuzuConnector(db_path, reset_graph=reset_g) as db:
             gb = GraphBuilder(db)
             for c in companies:
                 gb.upsert_company(c)
@@ -131,6 +144,65 @@ def run_full_pipeline(config: Optional[Dict[str, Any]] = None) -> PipelineResult
             for lst in listings:
                 gb.upsert_ma_listing(lst)
             res.listings_upserted = len(listings)
+
+            if src.get("include_exits"):
+                try:
+                    for event in ExitCrawler().fetch(max_items=100):
+                        dom = urlparse(event.article_url).netloc or "exit-rss"
+                        pub = event.published_at.date() if event.published_at else date.today()
+                        art = PressArticle(
+                            titel=(event.company_name or "Exit")[:500],
+                            quelle=dom,
+                            publikationsdatum=pub,
+                            url=event.article_url,
+                            snippet=(event.raw_text or "")[:1000],
+                            firmen_kandidaten=[event.company_name] if event.company_name else [],
+                            betrag_eur=event.exit_value_eur,
+                            exit_signal_score=0.5,
+                        )
+                        gb.upsert_press_signal(art)
+                except Exception as e:
+                    msg = f"ExitCrawler: {e}"
+                    logger.exception(msg)
+                    res.errors.append(msg)
+
+            if src.get("include_foundations"):
+                try:
+                    fc_list = FoundationCrawler().fetch()
+                    logger.info(
+                        "FoundationCrawler: %d Kontakte geladen (analog v3; kein zusätzlicher Kùzu-Write).",
+                        len(fc_list),
+                    )
+                except Exception as e:
+                    msg = f"FoundationCrawler: {e}"
+                    logger.exception(msg)
+                    res.errors.append(msg)
+
+            if src.get("include_northdata"):
+                nd_key = (
+                    str(src.get("northdata_api_key") or "").strip()
+                    or os.environ.get("NORTHDATA_API_KEY", "").strip()
+                )
+                if not nd_key:
+                    logger.warning(
+                        "North Data: kein API-Key (sources.northdata_api_key / NORTHDATA_API_KEY) — überspringe."
+                    )
+                else:
+                    nd = NorthDataClient(api_key=nd_key)
+                    for c in companies:
+                        _ = nd.search(c.firmenname)
+
+            try:
+                n_sync = db.sync_company_lead_columns_from_buyer_leads_sqlite(
+                    get_buyer_leads_db_path()
+                )
+                if n_sync:
+                    logger.info(
+                        "Kùzu: %d buyer_leads-Zeilen für Company-Felder (olf_tier, liquidity_score, ba_intent_score) verarbeitet.",
+                        n_sync,
+                    )
+            except Exception:
+                logger.exception("SQLite→Kùzu Company-Felder-Sync fehlgeschlagen")
 
             neo_rows = db.run(
                 """

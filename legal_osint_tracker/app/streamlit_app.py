@@ -8,7 +8,13 @@ import streamlit as st
 import streamlit.components.v1 as html_component
 from pyvis.network import Network
 
-from legal_osint_tracker.config.config_loader import get_buyer_leads_db_path, get_settings, get_spreadsheet_id
+from legal_osint_tracker.config.config_loader import (
+    get_buyer_leads_db_path,
+    get_kuzu_reset_graph,
+    get_settings,
+    get_spreadsheet_id,
+)
+from legal_osint_tracker.logging_setup import ensure_project_file_logging
 from legal_osint_tracker.config.proxy import load_proxy_config
 from legal_osint_tracker.integrations.google_sheets import read_worksheet_records
 from legal_osint_tracker.models.kuzu_connector import KuzuConnector
@@ -23,6 +29,7 @@ from legal_osint_tracker.pipelines.main_pipeline import run_full_pipeline
 
 logger = logging.getLogger(__name__)
 
+ensure_project_file_logging()
 st.set_page_config(page_title="Legal-OSINT-Tracker Berlin", layout="wide")
 
 if "sheet_dashboard_sync" not in st.session_state:
@@ -55,7 +62,7 @@ def _load_demo_data() -> list:
 def load_companies():
     try:
         db_path = (get_settings().get("kuzu") or {}).get("db_path", "./data/kuzu")
-        with KuzuConnector(db_path) as db:
+        with KuzuConnector(db_path, reset_graph=get_kuzu_reset_graph()) as db:
             return db.run(
                 """
                 MATCH (c:Company)
@@ -78,7 +85,7 @@ def load_person_multi_company():
     """Personen mit mehr als einer verknüpften Firma (Kùzu, zwei Kantentypen getrennt abgefragt)."""
     try:
         db_path = (get_settings().get("kuzu") or {}).get("db_path", "./data/kuzu")
-        with KuzuConnector(db_path) as db:
+        with KuzuConnector(db_path, reset_graph=get_kuzu_reset_graph()) as db:
             q_gf = """
             MATCH (p:Person)-[:IST_GESCHAEFTSFUEHRER]->(c:Company)
             RETURN p.id AS id, p.name AS name, c.firmenname AS fname
@@ -116,7 +123,7 @@ def load_person_multi_company():
 def get_db_connection():
     try:
         db_path = (get_settings().get("kuzu") or {}).get("db_path", "./data/kuzu")
-        return KuzuConnector(db_path)
+        return KuzuConnector(db_path, reset_graph=get_kuzu_reset_graph())
     except Exception:
         logger.exception("Kùzu-Konfiguration ungültig oder unvollständig")
         st.sidebar.error("Konfiguration konnte nicht geladen werden. Bitte Einstellungen prüfen.")

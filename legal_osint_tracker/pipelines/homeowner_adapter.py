@@ -75,6 +75,8 @@ def _row_to_listing(row: dict[str, Any], url_fallback: str) -> HomeownerListing:
     raw = str(row.get("raw_text") or row.get("text") or row.get("description") or "")
     st = row.get("scraped_at")
     if st is None:
+        st = row.get("entdeckt_am")
+    if st is None:
         st = row.get("created_at")
     if not raw and title:
         raw = title

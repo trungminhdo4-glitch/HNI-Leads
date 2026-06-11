@@ -33,6 +33,10 @@ class NorthDataRecord(BaseModel):
 class NorthDataClient:
     """Stub-Suche: keine garantierte öffentliche Such-Endpunkt-Stabilität ohne Premium/API."""
 
+    def __init__(self, api_key: Optional[str] = None) -> None:
+        """``api_key`` ist für zukünftige API-Anbindung reserviert; der Stub nutzt ihn noch nicht."""
+        self._api_key = (api_key or "").strip() or None
+
     def search(self, company_name: str) -> Optional[NorthDataRecord]:
         """
         Liefert ``None``: Die Website erlaubt zwar manuelle Recherche; eine stabile,

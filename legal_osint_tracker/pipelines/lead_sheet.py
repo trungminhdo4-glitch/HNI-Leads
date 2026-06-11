@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, List, Mapping, Optional
 
-from legal_osint_tracker.config.config_loader import get_settings
+from legal_osint_tracker.config.config_loader import get_kuzu_reset_graph, get_settings
 import gspread
 from gspread.exceptions import WorksheetNotFound
 from gspread.utils import rowcol_to_a1
@@ -168,7 +168,7 @@ def _fetch_kuzu_company_status(register_nr: str, firmenname: str) -> Optional[st
     """Liest Firmenstatus aus Kùzu (Primärschlüssel oder Firmenname)."""
     try:
         db_path = (get_settings().get("kuzu") or {}).get("db_path", "./data/kuzu")
-        with KuzuConnector(db_path) as db:
+        with KuzuConnector(db_path, reset_graph=get_kuzu_reset_graph()) as db:
             r = db.run(
                 "MATCH (c:Company {register_nr: $nr}) RETURN coalesce(c.status, '') AS st LIMIT 1",
                 {"nr": register_nr},
@@ -567,7 +567,7 @@ def _sync_kuzu_leads_into_worksheet(
     gf_rows: list[dict[str, Any]] = []
     try:
         db_path = kuzu_db_path or (get_settings().get("kuzu") or {}).get("db_path", "./data/kuzu")
-        with KuzuConnector(db_path) as db:
+        with KuzuConnector(db_path, reset_graph=get_kuzu_reset_graph()) as db:
             company_q = """
                 MATCH (c:Company)
                 WHERE coalesce(c.liquiditaet_score, 0) > 0 OR c.liquiditaet_score IS NULL
@@ -897,7 +897,7 @@ def export_person_leads(
             score_bonus=int(cr_cfg.get("score_bonus", 30)),
         )
     )
-    with KuzuConnector(db_path) as db:
+    with KuzuConnector(db_path, reset_graph=get_kuzu_reset_graph()) as db:
         persons = db.run(
             """
             MATCH (p:Person)

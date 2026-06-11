@@ -21,6 +21,10 @@ _DEFAULT_FALLBACK: Dict[str, Any] = {
     },
     "kuzu": {
         "db_path": "./data/kuzu",
+        "reset_graph": False,
+    },
+    "lead_store": {
+        "backend": "sqlite",
     },
     "sources": {
         "immoscout_rss_urls": [
@@ -163,6 +167,12 @@ def _apply_env_to_settings(data: dict) -> dict:
         except json.JSONDecodeError:
             logger.warning("CROSS_REFERENCE_JSON ist kein gültiges JSON — ignoriert.")
 
+    kz_reset = os.environ.get("KUZU_RESET_GRAPH", "").strip().lower()
+    if kz_reset in ("1", "true", "yes"):
+        kz = dict(out.get("kuzu") or {})
+        kz["reset_graph"] = True
+        out["kuzu"] = kz
+
     return out
 
 
@@ -275,6 +285,21 @@ def get_discovery_settings() -> Dict[str, Any]:
         "default_min_confidence": float(s.get("default_min_confidence", 0.08)),
         "max_workers": int(s.get("max_workers", 4)),
     }
+
+
+def get_kuzu_reset_graph(settings: Optional[dict] = None) -> bool:
+    """
+    True wenn ``kuzu.reset_graph`` in Settings oder ``KUZU_RESET_GRAPH`` in der Umgebung gesetzt ist
+    (Legacy-Kùzu-Datei beim Öffnen löschen).
+    """
+    s = settings if settings is not None else get_settings()
+    v = (s.get("kuzu") or {}).get("reset_graph")
+    if isinstance(v, bool):
+        return v
+    if str(v or "").strip().lower() in ("1", "true", "yes"):
+        return True
+    env = os.environ.get("KUZU_RESET_GRAPH", "").strip().lower()
+    return env in ("1", "true", "yes")
 
 
 def get_buyer_leads_db_path() -> pathlib.Path:

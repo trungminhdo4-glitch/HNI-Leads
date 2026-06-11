@@ -3,6 +3,10 @@
 kuzu:
   db_path: ./data/kuzu
 
+# Export / Lead-Persistenz: "sqlite" (buyer_leads.db) oder "kuzu"
+lead_store:
+  backend: sqlite
+
 sources:
   bundesanzeiger:
     enabled: true
