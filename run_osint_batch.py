@@ -43,10 +43,10 @@ from tenacity import (
 )
 from rapidfuzz import fuzz
 
-from crawlers.handelsregister import HandelsregisterCrawler
-from crawlers.bundesanzeiger import BundesanzeigerCrawler
-from models.entities import AnnouncementRecord, CompanyRecord
-from pipelines.liquidity_scorer import LiquidityScorer
+from legal_osint_tracker.crawlers.bundesanzeiger import BundesanzeigerCrawler
+from legal_osint_tracker.crawlers.handelsregister import HandelsregisterCrawler
+from legal_osint_tracker.models.entities import AnnouncementRecord, CompanyRecord
+from legal_osint_tracker.pipelines.liquidity_scorer import LiquidityScorer
 
 # shared_contracts muss installiert sein: pip install -e ./shared_contracts
 from shared_contracts import (

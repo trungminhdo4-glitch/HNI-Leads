@@ -1,5 +1,13 @@
 from __future__ import annotations
 
+import warnings
+
+warnings.warn(
+    "This pipeline version is deprecated. Use run_discovery_v3.py instead.",
+    DeprecationWarning,
+    stacklevel=1,
+)
+
 import argparse
 import json
 import logging

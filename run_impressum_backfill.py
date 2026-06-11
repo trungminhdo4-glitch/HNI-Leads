@@ -53,7 +53,8 @@ def main() -> int:
 
     query = (
         "SELECT * FROM buyer_leads "
-        "WHERE telefon IS NULL OR telefon = '' OR telefon = 'UNRESOLVED' "
+        "WHERE (telefon IS NULL OR telefon = '' OR telefon = 'UNRESOLVED') "
+        "AND (is_natural_person IS NULL OR is_natural_person = 0) "
         "ORDER BY firmenname"
     )
 
@@ -108,6 +109,12 @@ def main() -> int:
                 if email:
                     sql += ", email = ?"
                     params.append(email)
+                if imp.impressum_url:
+                    sql += ", impressum_url = ?"
+                    params.append(imp.impressum_url)
+                if imp.website and not website:
+                    sql += ", website = ?"
+                    params.append(imp.website)
                 sql += " WHERE register_nr = ?"
                 params.append(register_nr)
                 conn.execute(sql, params)
@@ -130,6 +137,25 @@ def main() -> int:
                     logger.exception("Sheet-Upsert fehlgeschlagen fuer %s", firmenname)
         else:
             print("kein Telefon")
+            # Auch ohne Telefon: impressum_url und website speichern falls gefunden
+            if not args.dry_run and register_nr and (imp.impressum_url or imp.website):
+                conn = sqlite3.connect(str(DB_PATH))
+                parts = []
+                params = []
+                if imp.impressum_url:
+                    parts.append("impressum_url = ?")
+                    params.append(imp.impressum_url)
+                if imp.website and not website:
+                    parts.append("website = ?")
+                    params.append(imp.website)
+                if parts:
+                    params.append(register_nr)
+                    conn.execute(
+                        f"UPDATE buyer_leads SET {', '.join(parts)} WHERE register_nr = ?",
+                        params,
+                    )
+                    conn.commit()
+                conn.close()
 
         time.sleep(_REQUEST_DELAY_SECONDS)
 

@@ -32,6 +32,7 @@ from legal_osint_tracker.models.entities import (
     ImpressumData,
     InsolvenzLead,
     LiquidityScore,
+    ScoreKomponenten,
 )
 from legal_osint_tracker.crawlers.exit_crawler import ExitCrawler, ExitEvent
 from legal_osint_tracker.crawlers.foundation_crawler import FoundationCrawler
@@ -163,6 +164,8 @@ class DiscoveryV3Config:
     resume: bool
     real_time_sheet: bool
     sheet_title: str
+    fast_mode: bool
+    skip_ba: bool
 
 
 def _discovery_state_path() -> Path:
@@ -329,6 +332,11 @@ def upsert_buyer_leads_v3(
             else ""
         )
         insol_i = 1 if hni.insolvenz_flag else 0
+        imp_url = (
+            getattr(company, "impressum_url", None)
+            or getattr(hni, "impressum_url", None)
+            or ""
+        )
         sql_rows.append(
             (
                 company.register_nr,
@@ -369,6 +377,7 @@ def upsert_buyer_leads_v3(
                 _compute_hni_trust(hni, is_asset, is_nat, 0),
                 discovered_emails,
                 document_authors,
+                imp_url,
             )
         )
     if dry_run:
@@ -388,8 +397,8 @@ def upsert_buyer_leads_v3(
                 olf_tier, ba_intent_score,
                 exit_value_eur, exit_event, company_affiliation, role, hinweis, entity_subtype, risk_score,
                 is_natural_person, asset_holding_company, luxury_buyer_signal, hni_trust_score,
-                discovered_emails, document_authors
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                discovered_emails, document_authors, impressum_url
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(register_nr) DO UPDATE SET
                 firmenname=excluded.firmenname,
                 geschaeftsfuehrer=COALESCE(excluded.geschaeftsfuehrer, buyer_leads.geschaeftsfuehrer),
@@ -426,7 +435,8 @@ def upsert_buyer_leads_v3(
                 luxury_buyer_signal=excluded.luxury_buyer_signal,
                 hni_trust_score=excluded.hni_trust_score,
                 discovered_emails=COALESCE(excluded.discovered_emails, buyer_leads.discovered_emails),
-                document_authors=COALESCE(excluded.document_authors, buyer_leads.document_authors)
+                document_authors=COALESCE(excluded.document_authors, buyer_leads.document_authors),
+                impressum_url=COALESCE(excluded.impressum_url, buyer_leads.impressum_url)
             """,
             sql_rows,
         )
@@ -580,6 +590,32 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
     to_db: list[
         Any
     ] = []  # tuple[CompanyRecord, float, str, HNIProfile, int, int, str, str]
+
+    # Pre-loop: Baukultur (batch, 1x/Tag), Lobbyregister, StartupMonitor Instanzen
+    baukultur_companies: set[str] = set()
+    if cfg.include_baukultur and not cfg.dry_run:
+        try:
+            bau = BaukulturCrawler()
+            bau_projects = bau.fetch_projects()
+            for proj in bau_projects[:50]:
+                for name in (proj.bauherr, proj.architekt, *proj.investoren):
+                    if name:
+                        baukultur_companies.add(name.lower())
+            if baukultur_companies:
+                logger.info(
+                    "Baukultur: %d beteiligte Firmen geladen.", len(baukultur_companies)
+                )
+        except Exception:
+            logger.debug("Baukultur Pre-Fetch fehlgeschlagen.")
+
+    lr_crawler: LobbyregisterCrawler | None = None
+    if cfg.include_lobbyregister and not cfg.dry_run:
+        lr_crawler = LobbyregisterCrawler()
+
+    sm_crawler: StartupMonitorCrawler | None = None
+    if cfg.include_startup_monitor and not cfg.dry_run:
+        sm_crawler = StartupMonitorCrawler()
+
     for c in _iter_companies(company_list, processed_set=frozenset(processed_set)):
         d = hr.get_company_details(c.quelle_url) or {}
         c = c.model_copy(
@@ -592,12 +628,30 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 else c.stammkapital_eur,
             }
         )
-        announcements = ba.get_reports(c.firmenname)
-        ba_blob = " ".join(
-            f"{(a.volltext_snippet or '')} {a.kategorie}" for a in announcements
-        )
-        intent = BAIntentAnalyzer().analyze(ba_blob, c.firmenname)
-        liq = sc_liq.score(c, announcements)
+        if cfg.skip_ba:
+            announcements = []
+            ba_blob = ""
+            intent = BAIntentAnalyzer().analyze("", c.firmenname)
+            liq = LiquidityScore(
+                firmen_id=str(c.register_nr or c.firmenname),
+                score=0.0,
+                komponenten=ScoreKomponenten(
+                    kapitalerhoehung_detected=False,
+                    kapitalerhoehung_summe=0.0,
+                    gesellschafterwechsel_detected=False,
+                    presse_exit_signal=False,
+                    anzahl_meldungen_12m=0,
+                ),
+                letzte_aktivitaet=None,
+                berechnet_am=datetime.now(UTC),
+            )
+        else:
+            announcements = ba.get_reports(c.firmenname)
+            ba_blob = " ".join(
+                f"{(a.volltext_snippet or '')} {a.kategorie}" for a in announcements
+            )
+            intent = BAIntentAnalyzer().analyze(ba_blob, c.firmenname)
+            liq = sc_liq.score(c, announcements)
         in_ins = (c.firmenname or "").strip().lower() in insol_set
 
         hni0 = HNIProfile(
@@ -625,6 +679,8 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 u["ansprechpartner"] = None
             if imp.website and not c.website:
                 u["website"] = imp.website
+            if imp.impressum_url:
+                u["impressum_url"] = imp.impressum_url
             c2 = c.model_copy(update=u) if u else c
         hni0 = _apply_impressum(hni0, imp, c2)
 
@@ -901,6 +957,56 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
             except Exception:
                 logger.debug("Graph-Add fehlgeschlagen fuer %s", c2.firmenname)
 
+        # Q1: Bundesstiftung Baukultur — Projektbeteiligung (>10M EUR, Berlin, Pre-Fetch)
+        baukultur_flag = (
+            1
+            if (
+                baukultur_companies
+                and str(c2.firmenname).lower() in baukultur_companies
+            )
+            else 0
+        )
+        if baukultur_flag:
+            logger.info("BAUKULTUR: %s an Grossprojekt beteiligt.", c2.firmenname)
+
+        # Q4: Lobbyregister Bundestag — Interessenbereiche
+        lobby_data = ""
+        if lr_crawler is not None:
+            try:
+                lobby_records = lr_crawler.search(str(c2.firmenname))
+                if lobby_records:
+                    import json as _json
+
+                    lobby_data = _json.dumps(
+                        [
+                            {"org": r.organization_name, "interests": r.interests}
+                            for r in lobby_records[:3]
+                        ],
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                    logger.info(
+                        "LOBBYREGISTER: %d Eintraege fuer %s",
+                        len(lobby_records),
+                        c2.firmenname,
+                    )
+            except Exception:
+                logger.debug("Lobbyregister fehlgeschlagen fuer %s", c2.firmenname)
+
+        # Q5: Startup Monitor — Finanzierungsrunden, Berlin-Bezug
+        if sm_crawler is not None:
+            try:
+                startups = sm_crawler.search(str(c2.firmenname))
+                if startups:
+                    logger.info(
+                        "STARTUP-MONITOR: %d Matches fuer %s (%.0f EUR letzte Runde)",
+                        len(startups),
+                        c2.firmenname,
+                        startups[0].last_funding_eur or 0,
+                    )
+            except Exception:
+                logger.debug("Startup-Monitor fehlgeschlagen fuer %s", c2.firmenname)
+
         # Real-Time Sheet Upsert: JEDER HNI SOFORT ins Sheet — kein verlorenes Signal.
         if cfg.real_time_sheet and not cfg.dry_run:
             try:
@@ -1063,7 +1169,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                     abfrage_timestamp=datetime.now(UTC),
                 )
                 pj = p.model_copy(update={"register_nr": reg})
-                to_write.append((stub, 0.0, "{}", pj))
+                to_write.append((stub, 0.0, "{}", pj, 1, 0, "", ""))
         upsert_buyer_leads_v3(db_path, to_write, dry_run=False)
     if out_sh:
         gsh = get_settings().get("google_sheets") or {}
@@ -1211,6 +1317,16 @@ def _parse() -> DiscoveryV3Config:
     )
     p.add_argument("--skip-enrichment", action="store_true")
     p.add_argument(
+        "--fast",
+        action="store_true",
+        help="Fast Mode: Ueberspringt BA, UBO, HR-BKM, LinkedIn, Emails, Metagoofil (nur HR+Impressum)",
+    )
+    p.add_argument(
+        "--skip-ba",
+        action="store_true",
+        help="Bundesanzeiger ueberspringen (Playwright-Flaschenhals)",
+    )
+    p.add_argument(
         "--resume",
         action="store_true",
         help="State aus DISCOVERY_STATE_PATH / data/discovery_v3_state.json: bereits verarbeitete register_nr überspringen",
@@ -1257,7 +1373,45 @@ def _parse() -> DiscoveryV3Config:
         resume=bool(a.resume),
         real_time_sheet=bool(a.real_time_sheet),
         sheet_title=str(a.sheet_title).strip(),
+        fast_mode=bool(a.fast),
+        skip_ba=bool(a.skip_ba),
     )
+    # Fast Mode: alle optionalen Enrichment-Quellen ausschalten
+    if cfg.fast_mode:
+        cfg = DiscoveryV3Config(
+            schlagwort=cfg.schlagwort,
+            homeowner_file=cfg.homeowner_file,
+            min_score=cfg.min_score,
+            max_results=cfg.max_results,
+            skip_insolvenz=cfg.skip_insolvenz,
+            dry_run=cfg.dry_run,
+            output=cfg.output,
+            bundesland=cfg.bundesland,
+            ba_page_limit=cfg.ba_page_limit,
+            skip_impressum=cfg.skip_impressum,
+            include_exits=False,
+            include_foundations=False,
+            include_northdata=False,
+            include_baukultur=False,
+            include_lobbyregister=False,
+            include_startup_monitor=False,
+            include_negative_news=False,
+            enable_graph=False,
+            graph_depth=2,
+            include_ubo=False,
+            include_harvest_emails=False,
+            include_extract_metadata=False,
+            include_hr_bekanntmachungen=False,
+            include_linkedin=False,
+            skip_enrichment=True,
+            min_confidence=cfg.min_confidence,
+            debug_scores=cfg.debug_scores,
+            resume=cfg.resume,
+            real_time_sheet=cfg.real_time_sheet,
+            sheet_title=cfg.sheet_title,
+            fast_mode=True,
+            skip_ba=True,
+        )
     if cfg.dry_run and cfg.real_time_sheet:
         raise ValueError(
             "--dry-run und --real-time-sheet sind nicht kombinierbar. "
