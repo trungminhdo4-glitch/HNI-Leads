@@ -51,6 +51,17 @@ logs/
 requirements.lock
 pip-freeze.txt
 
+# Runtime artifacts
+hni_graph.csv
+_pipeline_result.txt
+gelbeseiten_debug.html
+*.csv
+data/
+tr_*.html
+
+# Pre-commit
+.pre-commit-cache/
+
 # OS
 .DS_Store
 Thumbs.db

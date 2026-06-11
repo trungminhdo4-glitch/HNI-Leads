@@ -1,0 +1,9 @@
+# GitHub Actions uses the key "on:" which YAML 1.1 treats as boolean; yamllint truthy would false-positive.
+extends: default
+
+rules:
+  document-start: disable
+  truthy:
+    check-keys: false
+  new-lines:
+    type: platform
