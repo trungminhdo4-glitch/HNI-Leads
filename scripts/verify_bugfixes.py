@@ -7,6 +7,7 @@ Voraussetzung: .env mit Google Sheets + Kùzu-Pfad (optional; Kùzu-/Sheet-Teile
 """
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -15,8 +16,18 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from legal_osint_tracker.logging_setup import ensure_project_file_logging
+
 
 def main() -> None:
+    ensure_project_file_logging()
+    ap = argparse.ArgumentParser(description="Bugfix-Verifikation")
+    ap.add_argument(
+        "--reset-graph",
+        action="store_true",
+        help="Bei Legacy-Kùzu-Schema graph.kuzu löschen und neu aufbauen",
+    )
+    cli = ap.parse_args()
     from legal_osint_tracker.config.config_loader import get_settings
     from legal_osint_tracker.integrations.google_sheets import get_leads_worksheet
     from legal_osint_tracker.integrations.sheet_rate_limiter import default_sheet_rate_limiter
@@ -79,7 +90,7 @@ def main() -> None:
         from legal_osint_tracker.models.kuzu_connector import KuzuConnector
 
         db_path = (gs.get("kuzu") or {}).get("db_path", "./data/kuzu")
-        with KuzuConnector(db_path) as conn:
+        with KuzuConnector(db_path, reset_graph=bool(cli.reset_graph)) as conn:
             mrows = conn.run(
                 """
                 MATCH (m:MAListing)
@@ -117,7 +128,7 @@ def main() -> None:
         from legal_osint_tracker.models.kuzu_connector import KuzuConnector
 
         db_path = (gs.get("kuzu") or {}).get("db_path", "./data/kuzu")
-        with KuzuConnector(db_path) as conn:
+        with KuzuConnector(db_path, reset_graph=bool(cli.reset_graph)) as conn:
             crows = conn.run(
                 """
                 MATCH (c:Company)

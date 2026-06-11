@@ -8,6 +8,9 @@ from __future__ import annotations
 import logging
 from datetime import UTC, date, datetime
 
+import argparse
+
+from legal_osint_tracker.logging_setup import ensure_project_file_logging
 from legal_osint_tracker.models.entities import CompanyRecord
 from legal_osint_tracker.models.kuzu_connector import KuzuConnector
 from legal_osint_tracker.pipelines.graph_builder import GraphBuilder
@@ -179,14 +182,15 @@ def build_records() -> list[CompanyRecord]:
     return records
 
 
-def main() -> None:
+def main(*, reset_graph: bool = False) -> None:
+    ensure_project_file_logging()
     from legal_osint_tracker.config.config_loader import get_settings
 
     log.info("Erzeuge %d Demo-CompanyRecords...", len(DEMO_COMPANIES))
     records = build_records()
 
     db_path = (get_settings().get("kuzu") or {}).get("db_path", "./data/kuzu")
-    with KuzuConnector(db_path) as db:
+    with KuzuConnector(db_path, reset_graph=reset_graph) as db:
         gb = GraphBuilder(db)
         scorer = LiquidityScorer()
         log.info("Schreibe in KuzuDB...")
@@ -214,4 +218,11 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser(description="Demo-Daten in Kùzu + Google Sheet")
+    ap.add_argument(
+        "--reset-graph",
+        action="store_true",
+        help="Bei Legacy-Kùzu-Schema graph.kuzu löschen und neu aufbauen",
+    )
+    _ns = ap.parse_args()
+    main(reset_graph=bool(_ns.reset_graph))

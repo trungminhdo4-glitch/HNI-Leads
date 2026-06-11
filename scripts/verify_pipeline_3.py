@@ -6,6 +6,7 @@ Ausführung vom Projekt-Root:
 """
 from __future__ import annotations
 
+import argparse
 import logging
 import re
 import sys
@@ -14,6 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from legal_osint_tracker.logging_setup import ensure_project_file_logging
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 log = logging.getLogger("verify_pipeline_3")
@@ -117,7 +120,7 @@ def _looks_iso_ts(s: str) -> bool:
     return len(s) >= 16 and bool(re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", s))
 
 
-def _kuzu_ba_financials() -> tuple[list[dict], str | None]:
+def _kuzu_ba_financials(*, reset_graph: bool = False) -> tuple[list[dict], str | None]:
     """Firmen mit Bundesanzeiger-URL: Umsatz/EK aus Kùzu."""
     from legal_osint_tracker.config.config_loader import get_settings
     from legal_osint_tracker.models.kuzu_connector import KuzuConnector
@@ -127,7 +130,7 @@ def _kuzu_ba_financials() -> tuple[list[dict], str | None]:
     rows_out: list[dict] = []
     snippet: str | None = None
     try:
-        with KuzuConnector(db_path) as db:
+        with KuzuConnector(db_path, reset_graph=reset_graph) as db:
             rows = db.run(
                 """
                 MATCH (c:Company)
@@ -200,6 +203,15 @@ def _kuzu_ba_financials() -> tuple[list[dict], str | None]:
 def main() -> None:
     import os
 
+    ensure_project_file_logging()
+    ap = argparse.ArgumentParser(description="Pipeline #3 Verifikation")
+    ap.add_argument(
+        "--reset-graph",
+        action="store_true",
+        help="Bei Legacy-Kùzu-Schema graph.kuzu löschen und neu aufbauen (KuzuConnector)",
+    )
+    args = ap.parse_args()
+
     os.chdir(ROOT)
     from legal_osint_tracker.pipelines.lead_sheet import LEAD_COLUMNS
 
@@ -208,12 +220,15 @@ def main() -> None:
     log.info("=== seed_demo_data ===")
     from scripts.seed_demo_data import main as seed_main
 
-    seed_main()
+    seed_main(reset_graph=bool(args.reset_graph))
 
     log.info("=== run_full_pipeline ===")
     from legal_osint_tracker.pipelines.main_pipeline import run_full_pipeline
 
-    res = run_full_pipeline()
+    if args.reset_graph:
+        res = run_full_pipeline({"kuzu": {"reset_graph": True}})
+    else:
+        res = run_full_pipeline()
     log.info("PipelineResult: %s", res)
 
     from legal_osint_tracker.config.config_loader import get_settings
@@ -221,7 +236,7 @@ def main() -> None:
     gs = get_settings()
     title = (gs.get("google_sheets") or {}).get("leads_worksheet") or "Leads"
     rep = _sheet_report(title)
-    ba_rows, ba_snippet = _kuzu_ba_financials()
+    ba_rows, ba_snippet = _kuzu_ba_financials(reset_graph=bool(args.reset_graph))
 
     print()
     print("========== PIPELINE-LAUF #3 — VERIFIKATION ==========")
