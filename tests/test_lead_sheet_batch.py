@@ -96,7 +96,7 @@ def test_batch_write_correctness(monkeypatch):
             return neo_rows
 
     class FakeKuzu:
-        def __init__(self, _path: str):
+        def __init__(self, _path: str, reset_graph: bool = False):
             pass
 
         def __enter__(self):

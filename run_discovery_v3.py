@@ -130,6 +130,10 @@ def _get_company_graph():
     return _COMPANY_GRAPH
 
 
+DEFAULT_GRAPH_DEPTH = 2
+DEFAULT_SHEET_TITLE = "HNI_Leads"
+
+
 @dataclass(frozen=True)
 class DiscoveryV3Config:
     """Einstellungen der Discovery-Pipeline (Tests / CLI)."""
@@ -147,25 +151,26 @@ class DiscoveryV3Config:
     include_exits: bool
     include_foundations: bool
     include_northdata: bool
-    include_baukultur: bool
-    include_lobbyregister: bool
-    include_startup_monitor: bool
-    include_negative_news: bool
-    enable_graph: bool
-    graph_depth: int
-    include_ubo: bool
-    include_harvest_emails: bool
-    include_extract_metadata: bool
-    include_hr_bekanntmachungen: bool
-    include_linkedin: bool
     skip_enrichment: bool
     min_confidence: float
     debug_scores: bool
     resume: bool
-    real_time_sheet: bool
-    sheet_title: str
-    fast_mode: bool
-    skip_ba: bool
+    # Optionale Quellen/Features: Defaults entsprechen den argparse-Defaults der CLI
+    include_baukultur: bool = False
+    include_lobbyregister: bool = False
+    include_startup_monitor: bool = False
+    include_negative_news: bool = False
+    enable_graph: bool = False
+    graph_depth: int = DEFAULT_GRAPH_DEPTH
+    include_ubo: bool = False
+    include_harvest_emails: bool = False
+    include_extract_metadata: bool = False
+    include_hr_bekanntmachungen: bool = False
+    include_linkedin: bool = False
+    real_time_sheet: bool = False
+    sheet_title: str = DEFAULT_SHEET_TITLE
+    fast_mode: bool = False
+    skip_ba: bool = False
 
 
 def _discovery_state_path() -> Path:
@@ -1287,7 +1292,7 @@ def _parse() -> DiscoveryV3Config:
     p.add_argument(
         "--graph-depth",
         type=int,
-        default=2,
+        default=DEFAULT_GRAPH_DEPTH,
         help="Graph-Traversal-Tiefe (Default: 2 Hops)",
     )
     p.add_argument(
@@ -1338,7 +1343,7 @@ def _parse() -> DiscoveryV3Config:
     )
     p.add_argument(
         "--sheet-title",
-        default="HNI_Leads",
+        default=DEFAULT_SHEET_TITLE,
         help="Name des Worksheet-Tabs fuer Echtzeit-Upsert (default: HNI_Leads)",
     )
     a = p.parse_args()
