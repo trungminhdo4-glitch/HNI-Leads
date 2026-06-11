@@ -14,28 +14,45 @@ from typing import Optional
 
 log = logging.getLogger(__name__)
 
-# faster-whisper / Hugging-Hub-Cache: auf D: (C: oft voll) — stets derselbe Wurzel-Ordner
-_D_WHISPER_ROOT = r"D:\hf_faster_whisper"
-_OPENAI_WHISPER_CACHE = r"D:\openai_whisper_models"
+
+def _whisper_root() -> Path:
+    """Root for Whisper / Hugging Face caches (env WHISPER_CACHE_ROOT or ~/.cache/whisper)."""
+    raw = (os.environ.get("WHISPER_CACHE_ROOT") or "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return (Path.home() / ".cache" / "whisper").expanduser().resolve()
 
 
-def _whisper_cache_setup() -> str:
-    """Faster-Whisper: download_root + HF_HUB_CACHE; unter Windows bevorzugt D:."""
-    if os.name == "nt" and (os.path.exists("D:\\") or os.path.isdir("D:\\")):
-        os.makedirs(_D_WHISPER_ROOT, exist_ok=True)
-        hub = os.path.join(_D_WHISPER_ROOT, "hub")
-        os.makedirs(hub, exist_ok=True)
-        if not os.environ.get("HF_HUB_CACHE"):
-            os.environ["HF_HUB_CACHE"] = hub
-        return _D_WHISPER_ROOT
-    # Kein D: — Standard-Cache
-    default_hub = os.path.join(str(Path.home()), ".cache", "huggingface", "hub")
-    os.makedirs(default_hub, exist_ok=True)
+def _hf_hub_cache_dir() -> Path:
+    """HF hub cache directory (env HF_HUB_CACHE or under whisper root)."""
+    raw = (os.environ.get("HF_HUB_CACHE") or "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return _whisper_root() / "huggingface" / "hub"
+
+
+def _faster_whisper_download_root() -> Path:
+    return _whisper_root() / "faster_whisper"
+
+
+def _openai_whisper_download_root() -> Path:
+    return _whisper_root() / "openai_whisper_models"
+
+
+def _whisper_cache_setup() -> Path:
+    """Ensures cache dirs exist; sets HF_HUB_CACHE if unset. Returns faster-whisper download_root."""
+    whisper_root = _whisper_root()
+    whisper_root.mkdir(parents=True, exist_ok=True)
+    hub = _hf_hub_cache_dir()
+    hub.mkdir(parents=True, exist_ok=True)
     if not os.environ.get("HF_HUB_CACHE"):
-        os.environ["HF_HUB_CACHE"] = default_hub
-    dr = os.path.join(str(Path.home()), ".cache", "faster_whisper")
-    os.makedirs(dr, exist_ok=True)
-    return dr
+        os.environ["HF_HUB_CACHE"] = str(hub)
+    fw = _faster_whisper_download_root()
+    fw.mkdir(parents=True, exist_ok=True)
+    oa = _openai_whisper_download_root()
+    oa.mkdir(parents=True, exist_ok=True)
+    return fw
+
 
 # —— Audio-Solver (Whisper) ——————————————————————————————————
 
@@ -112,8 +129,6 @@ def solve_audio_captcha(
     wav_bytes: bytes, model_name: str = "small", *, fp16: bool | None = None
 ) -> Optional[str]:
     fw_root = _whisper_cache_setup()
-    if os.name == "nt":
-        os.makedirs(_OPENAI_WHISPER_CACHE, exist_ok=True)
     results: list[str] = []
 
     # 1) faster-whisper (CTranslate2, kein PyTorch; empfohlen)
@@ -122,20 +137,20 @@ def solve_audio_captcha(
     except ImportError:
         log.debug("faster-whisper nicht verfügbar")
     else:
-        tmp_path: str | None = None
+        tmp_path: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
                 f.write(wav_bytes)
-                tmp_path = f.name
+                tmp_path = Path(f.name)
             model = WhisperModel(
                 model_name,
                 device="cpu",
                 compute_type="int8",
-                download_root=fw_root,
+                download_root=str(fw_root),
             )
 
             # Strategie 1: auto language
-            segments1, info1 = model.transcribe(tmp_path)
+            segments1, info1 = model.transcribe(str(tmp_path))
             raw1 = " ".join(seg.text for seg in segments1)
             sol1 = _normalize_whisper_output(raw1)
             lang1 = getattr(info1, "language", None)
@@ -153,7 +168,7 @@ def solve_audio_captcha(
 
             # Strategie 2: prompt bias
             segments2, _info2 = model.transcribe(
-                tmp_path,
+                str(tmp_path),
                 initial_prompt="Die Zeichen sind: A, B, C, 1, 2, 3.",
             )
             raw2 = " ".join(seg.text for seg in segments2)
@@ -163,7 +178,7 @@ def solve_audio_captcha(
                 results.append(sol2)
 
             # Strategie 3: language=en (BA-Audio wird oft so erkannt)
-            segments3, _info3 = model.transcribe(tmp_path, language="en")
+            segments3, _info3 = model.transcribe(str(tmp_path), language="en")
             raw3 = " ".join(seg.text for seg in segments3)
             sol3 = _normalize_whisper_output(raw3)
             log.info("Strategie 3 (%s/en): raw=%r -> %s", model_name, raw3, sol3)
@@ -176,9 +191,9 @@ def solve_audio_captcha(
                     "base",
                     device="cpu",
                     compute_type="int8",
-                    download_root=fw_root,
+                    download_root=str(fw_root),
                 )
-                segments4, _info4 = model_base.transcribe(tmp_path)
+                segments4, _info4 = model_base.transcribe(str(tmp_path))
                 raw4 = " ".join(seg.text for seg in segments4)
                 sol4 = _normalize_whisper_output(raw4)
                 log.info("Strategie 4 (base/auto): raw=%r -> %s", raw4, sol4)
@@ -188,7 +203,7 @@ def solve_audio_captcha(
             log.warning("faster-whisper Fehler: %s", e)
         finally:
             if tmp_path is not None:
-                Path(tmp_path).unlink(missing_ok=True)
+                tmp_path.unlink(missing_ok=True)
     if results:
         counts = Counter(results)
         best, best_count = counts.most_common(1)[0]
@@ -208,7 +223,7 @@ def solve_audio_captcha(
     # 2) openai-whisper (benötigt PyTorch)
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
         f.write(wav_bytes)
-        tmp_path_oa = f.name
+        tmp_path_oa = Path(f.name)
     try:
         import torch
         import whisper
@@ -217,15 +232,13 @@ def solve_audio_captcha(
             "Weder faster-whisper noch openai-whisper: pip install faster-whisper"
             "  oder: pip install openai-whisper"
         )
-        Path(tmp_path_oa).unlink(missing_ok=True)
+        tmp_path_oa.unlink(missing_ok=True)
         return None
     try:
         if fp16 is None:
             fp16 = bool(torch.cuda.is_available())
-        _ld_kw: dict = {}
-        if os.name == "nt":
-            _ld_kw["download_root"] = _OPENAI_WHISPER_CACHE
-        oa_model = whisper.load_model(model_name, **_ld_kw)
+        oa_root = str(_openai_whisper_download_root())
+        oa_model = whisper.load_model(model_name, download_root=oa_root)
         oa_results: list[str] = []
         for idx, kwargs in enumerate(
             (
@@ -236,7 +249,7 @@ def solve_audio_captcha(
             start=1,
         ):
             result = oa_model.transcribe(
-                tmp_path_oa,
+                str(tmp_path_oa),
                 fp16=fp16,
                 **kwargs,
             )
@@ -263,7 +276,7 @@ def solve_audio_captcha(
         log.error("openai-whisper Fehler: %s", e)
         return None
     finally:
-        Path(tmp_path_oa).unlink(missing_ok=True)
+        tmp_path_oa.unlink(missing_ok=True)
 
 
 # —— Bild-Solver (Tesseract OCR) ————————————————————————
@@ -279,10 +292,9 @@ def solve_image_captcha(image_bytes: bytes) -> Optional[str]:
         return None
 
     try:
-        if os.name == "nt":
-            _tess = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-            if os.path.isfile(_tess):
-                pytesseract.pytesseract.tesseract_cmd = _tess
+        tess_win = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+        if tess_win.is_file():
+            pytesseract.pytesseract.tesseract_cmd = str(tess_win)
         arr = np.frombuffer(image_bytes, dtype=np.uint8)
         img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if img is None:

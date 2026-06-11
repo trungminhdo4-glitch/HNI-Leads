@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
-from datetime import date
+from datetime import date, datetime, timezone
+from pathlib import Path
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
@@ -15,16 +17,32 @@ from legal_osint_tracker.models.entities import MAListingRecord
 
 logger = logging.getLogger(__name__)
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
 
 class DUBCrawler(BaseScraper):
     """Scraped M&A-Listings von DUB.de als Kaufintent-Signal."""
 
     DUB_URL = "https://www.dub.de/unternehmen-kaufen/"
     DUB_BERLIN_URL = "https://www.dub.de/unternehmensnachfolge/unternehmensnachfolge-berlin/"
+    NEXXT_URL = "https://www.nexxt-change.org/"
 
-    def __init__(self, delay_seconds: float = 3.0, max_retries: int = 3, headless: bool = True):
+    def __init__(
+        self,
+        delay_seconds: float = 3.0,
+        max_retries: int = 3,
+        headless: bool = True,
+        *,
+        debug_dub: bool | None = None,
+        artifacts_dir: Path | None = None,
+    ):
         super().__init__(delay_seconds=delay_seconds, max_retries=max_retries, timeout_seconds=35)
         self.headless = headless
+        if debug_dub is None:
+            self.debug_dub = os.environ.get("DEBUG_DUB") == "1"
+        else:
+            self.debug_dub = bool(debug_dub)
+        self._artifacts_dir = artifacts_dir if artifacts_dir is not None else (_REPO_ROOT / "artifacts")
 
     def _load_dynamic_html(self, url: str, wait_selectors: list[str]) -> str:
         with sync_playwright() as p:
@@ -50,6 +68,33 @@ class DUBCrawler(BaseScraper):
         if not is_dom_ready:
             logger.warning("DUB DOM nicht erkannt (CSR/Schutz) - fallback wird genutzt.")
         return html
+
+    def _dump_dub_debug(self) -> None:
+        """Schreibt HTML + Screenshot je DUB-URL (nur bei debug_dub)."""
+        self._artifacts_dir.mkdir(parents=True, exist_ok=True)
+        wait_selectors = ["article", ".listing-item", ".search-result", ".offer-item"]
+        with sync_playwright() as p:
+            browser = self.launch_browser(p, headless=self.headless)
+            page = browser.new_page()
+            try:
+                for url in (self.DUB_URL, self.DUB_BERLIN_URL):
+                    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%f")
+                    dump_path = self._artifacts_dir / f"dub_dump_{ts}.html"
+                    shot_path = self._artifacts_dir / f"dub_screenshot_{ts}.png"
+                    page.goto(url, wait_until="domcontentloaded", timeout=90000)
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=20000)
+                    except Exception:
+                        pass
+                    for sel in wait_selectors:
+                        try:
+                            page.wait_for_selector(sel, timeout=5000)
+                        except Exception:
+                            pass
+                    dump_path.write_text(page.content(), encoding="utf-8")
+                    page.screenshot(path=str(shot_path))
+            finally:
+                browser.close()
 
     @staticmethod
     def _price_range(text: str) -> tuple[float | None, float | None]:
@@ -149,10 +194,16 @@ class DUBCrawler(BaseScraper):
                     continue
                 seen_urls.add(rec.quelle_url)
                 records.append(rec)
+        if len(records) == 0:
+            logger.warning(
+                "DUB crawl produced 0 listings at %s",
+                datetime.now(timezone.utc).isoformat(),
+            )
+            if self.debug_dub:
+                self._dump_dub_debug()
         return records
 
 
 def listing_id(rec: MAListingRecord) -> str:
     raw = f"{rec.titel}|{rec.quelle_url}|{rec.erfasst_am.isoformat()}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
-
