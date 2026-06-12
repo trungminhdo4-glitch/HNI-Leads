@@ -176,6 +176,221 @@ def test_batch_upsert_suppresses_before_sheet_io(tmp_path, monkeypatch):
     assert exported_names == ["Erlaubt GmbH"]
 
 
+# ---------------------------------------------------------------------------
+# Integration: Kuzu-Lead-Sync (lead_sheet.py) respektiert das Gate
+# ---------------------------------------------------------------------------
+def _fake_kuzu(company_rows, gf_rows=None):
+    class FakeDb:
+        def run(self, query: str, params=None):
+            if "MAListing" in query:
+                return []
+            if "IST_GESCHAEFTSFUEHRER" in query:
+                return gf_rows or []
+            return company_rows
+
+    class FakeKuzu:
+        def __init__(self, _path: str, reset_graph: bool = False):
+            pass
+
+        def __enter__(self):
+            return FakeDb()
+
+        def __exit__(self, *args):
+            return False
+
+    return FakeKuzu
+
+
+def _kuzu_company(firmenname: str, register_nr: str) -> dict:
+    return {
+        "firmenname": firmenname,
+        "register_nr": register_nr,
+        "sitz": "Berlin",
+        "liquiditaet_score": 0.5,
+        "status": "aktiv",
+        "rechtsform": "GmbH",
+        "registergericht": "Charlottenburg",
+        "umsatz_eur": 1_000_000.0,
+        "eigenkapital_eur": 500_000.0,
+        "bilanzsumme_eur": 2_000_000.0,
+        "gewinn_verlust_eur": None,
+        "quelle_url": "https://example.com/x",
+        "geschaeftsfuehrer": "",
+    }
+
+
+def _patch_lead_sheet_deps(monkeypatch, ws, fake_kuzu) -> None:
+    from unittest.mock import MagicMock
+
+    base = "legal_osint_tracker.pipelines.lead_sheet"
+    monkeypatch.setattr(f"{base}.KuzuConnector", fake_kuzu)
+    monkeypatch.setattr(f"{base}.get_leads_worksheet", lambda _t: (MagicMock(), ws))
+    monkeypatch.setattr(
+        f"{base}.PropertyMatcher",
+        lambda *a, **k: MagicMock(find_matches=lambda *x, **y: []),
+    )
+    monkeypatch.setattr(
+        f"{base}.CrossReferenceMatcher",
+        lambda *a, **k: MagicMock(match_person=lambda *x, **y: False),
+    )
+    monkeypatch.setattr(
+        f"{base}.get_settings",
+        lambda: {"kuzu": {"db_path": "x"}, "property_matching": {}, "cross_reference": {}},
+    )
+
+
+def _lead_sheet_ws(existing_data_rows):
+    """MagicMock-Worksheet mit LEAD_COLUMNS-Headern + gegebenen Datenzeilen."""
+    from unittest.mock import MagicMock
+
+    from legal_osint_tracker.pipelines.lead_sheet import LEAD_COLUMNS
+
+    ws = MagicMock()
+    ws.get_all_values.return_value = [list(LEAD_COLUMNS)] + existing_data_rows
+    ws.row_values.return_value = list(LEAD_COLUMNS)
+    ws.get.return_value = [list(LEAD_COLUMNS) + [""] * (25 - len(LEAD_COLUMNS))]
+    return ws
+
+
+def test_kuzu_sync_skips_suppressed_company(tmp_path, monkeypatch):
+    import legal_osint_tracker.suppression as sup_mod
+    from legal_osint_tracker.pipelines.lead_sheet import (
+        LEAD_COLUMNS,
+        _sync_kuzu_leads_into_worksheet,
+    )
+
+    monkeypatch.setattr(
+        sup_mod, "DEFAULT_SUPPRESSION_PATH",
+        _write_list(tmp_path, [{"company": "Gesperrt GmbH"}]),
+    )
+    ws = _lead_sheet_ws([])
+    _patch_lead_sheet_deps(
+        monkeypatch,
+        ws,
+        _fake_kuzu([
+            _kuzu_company("Gesperrt GmbH", "R1"),
+            _kuzu_company("Erlaubt GmbH", "R2"),
+        ]),
+    )
+
+    n_companies, n_ma = _sync_kuzu_leads_into_worksheet("Leads")
+
+    assert (n_companies, n_ma) == (1, 0)
+    ws.append_rows.assert_called_once()
+    appended = ws.append_rows.call_args[0][0]
+    firma_idx = LEAD_COLUMNS.index("Firma")
+    assert [r[firma_idx] for r in appended] == ["Erlaubt GmbH"]
+
+
+def test_kuzu_sync_suppressed_existing_row_not_updated(tmp_path, monkeypatch):
+    import legal_osint_tracker.suppression as sup_mod
+    from legal_osint_tracker.pipelines.lead_sheet import (
+        LEAD_COLUMNS,
+        _sync_kuzu_leads_into_worksheet,
+    )
+
+    monkeypatch.setattr(
+        sup_mod, "DEFAULT_SUPPRESSION_PATH",
+        _write_list(tmp_path, [{"register_nr": "R1"}]),
+    )
+    reg_idx = LEAD_COLUMNS.index("register_nr")
+    existing = [""] * len(LEAD_COLUMNS)
+    existing[reg_idx] = "R1"
+    ws = _lead_sheet_ws([existing])
+    _patch_lead_sheet_deps(
+        monkeypatch, ws, _fake_kuzu([_kuzu_company("Gesperrt GmbH", "R1")])
+    )
+
+    n_companies, _ = _sync_kuzu_leads_into_worksheet("Leads")
+
+    assert n_companies == 0
+    ws.update_cells.assert_not_called()
+    ws.append_rows.assert_not_called()
+
+
+def test_kuzu_sync_suppresses_via_geschaeftsfuehrer_name(tmp_path, monkeypatch):
+    import legal_osint_tracker.suppression as sup_mod
+    from legal_osint_tracker.pipelines.lead_sheet import _sync_kuzu_leads_into_worksheet
+
+    monkeypatch.setattr(
+        sup_mod, "DEFAULT_SUPPRESSION_PATH",
+        _write_list(tmp_path, [{"name": "Max Beispiel"}]),
+    )
+    ws = _lead_sheet_ws([])
+    _patch_lead_sheet_deps(
+        monkeypatch,
+        ws,
+        _fake_kuzu(
+            [_kuzu_company("Neutral GmbH", "R9")],
+            gf_rows=[{"register_nr": "R9", "name": "Max Beispiel"}],
+        ),
+    )
+
+    n_companies, _ = _sync_kuzu_leads_into_worksheet("Leads")
+
+    assert n_companies == 0
+    ws.append_rows.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Integration: Personen-Leads-Export (Name + Telefon) respektiert das Gate
+# ---------------------------------------------------------------------------
+def test_export_person_leads_filters_suppressed_person(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    import legal_osint_tracker.suppression as sup_mod
+    from legal_osint_tracker.pipelines.lead_sheet import export_person_leads
+
+    monkeypatch.setattr(
+        sup_mod, "DEFAULT_SUPPRESSION_PATH",
+        _write_list(tmp_path, [{"phone": "+49 30 1234567"}]),
+    )
+    persons = [
+        {"id": "p1", "name": "Gesperrte Person", "phone": "030 1234567", "plz": "10115"},
+        {"id": "p2", "name": "Erlaubte Person", "phone": "030 9999999", "plz": "10117"},
+    ]
+
+    class FakeDb:
+        def run(self, query, params=None):
+            return persons
+
+    class FakeKuzu:
+        def __init__(self, _path, reset_graph=False):
+            pass
+
+        def __enter__(self):
+            return FakeDb()
+
+        def __exit__(self, *args):
+            return False
+
+    base = "legal_osint_tracker.pipelines.lead_sheet"
+    monkeypatch.setattr(f"{base}.KuzuConnector", FakeKuzu)
+    monkeypatch.setattr(
+        f"{base}.get_settings",
+        lambda: {"google_sheets": {}, "kuzu": {"db_path": "x"}, "cross_reference": {}},
+    )
+    monkeypatch.setattr(
+        f"{base}.CrossReferenceMatcher",
+        lambda *a, **k: MagicMock(match_person=lambda *x, **y: False),
+    )
+    monkeypatch.setattr(
+        f"{base}.compute_aggregated_person_detail",
+        lambda _pid, _db: {"anzahl_firmen": 1, "total_score": 0.5, "firmen": ["X GmbH"]},
+    )
+    pws = MagicMock()
+    wb = MagicMock()
+    wb.worksheet.return_value = pws
+    monkeypatch.setattr(f"{base}.open_workbook", lambda: wb)
+
+    written = export_person_leads("Personen-Leads")
+
+    assert written == 1
+    data_update = pws.update.call_args_list[-1]
+    rows = data_update[0][1]
+    assert [r[0] for r in rows] == ["Erlaubte Person"]
+
+
 def test_batch_upsert_all_suppressed_touches_no_sheet(tmp_path, monkeypatch):
     import export_to_sheets as ets
     import legal_osint_tracker.suppression as sup_mod

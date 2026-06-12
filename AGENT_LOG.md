@@ -1,4 +1,12 @@
 
+### 2026-06-12 - Suppression-Gate auf Kuzu-Sync + Personen-Leads ausgeweitet (Fable 5)
+| Feld | Wert |
+|---|---|
+| Agent | Claude Code (Fable 5) |
+| Task | fix(privacy): Scout-Befund bestaetigt — `lead_sheet.py:_sync_kuzu_leads_into_worksheet` (Firmen + GF-Namen) und `export_person_leads` (Name+Telefon natuerlicher Personen!) schrieben am Do-Not-Contact-Gate vorbei ins Sheet. Beide Pfade filtern jetzt vor Sheet-I/O (`_kuzu_company_is_suppressed`); unterdrueckte Firmen werden weder appended noch geupdatet (Alt-Zeilen-Entfernung = Owner-Aktion, in PRIVACY.md dokumentiert). 5 neue Tests (FakeKuzu-Fixtures, GF-Namens-Match, Telefon-Match). |
+| Commit | siehe git log dieser Branch |
+| Ergebnis | OK: 223 passed / 1 skipped (Baseline 219/1) |
+
 ### 2026-06-12 - Do-Not-Contact-/Suppression-Guard (Fable 5)
 | Feld | Wert |
 |---|---|

@@ -34,6 +34,7 @@ from legal_osint_tracker.pipelines.liquidity_scorer import (
 )
 from legal_osint_tracker.pipelines.ma_listing_filter import ma_kuzu_row_passes_sheet_filter, ma_kuzu_row_sheet_sort_key
 from legal_osint_tracker.pipelines.property_matcher import PropertyMatcher
+from legal_osint_tracker.suppression import SuppressionList
 
 logger = logging.getLogger(__name__)
 
@@ -556,6 +557,24 @@ def _tag_demo_notizen_in_worksheet(ws: gspread.Worksheet, headers: List[str]) ->
     return tagged
 
 
+def _kuzu_company_is_suppressed(
+    suppression: SuppressionList, kuzu_row: Mapping[str, Any], gf_names: list[str]
+) -> bool:
+    """Do-Not-Contact-Check fuer eine Kuzu-Company-Zeile (Firma, Register-Nr, alle GF-Namen)."""
+    if suppression.is_suppressed(
+        company=kuzu_row.get("firmenname"), register_nr=kuzu_row.get("register_nr")
+    ):
+        return True
+    # Firmenname auch gegen die Personen-Namensliste (Einzelunternehmer als Firma)
+    if suppression.is_suppressed(name=kuzu_row.get("firmenname")):
+        return True
+    candidates = list(gf_names)
+    raw_gf = str(kuzu_row.get("geschaeftsfuehrer") or "").strip()
+    if raw_gf:
+        candidates.append(raw_gf)
+    return any(suppression.is_suppressed(name=n) for n in candidates)
+
+
 def _sync_kuzu_leads_into_worksheet(
     worksheet_title: str, *, kuzu_db_path: Optional[str] = None
 ) -> tuple[int, int]:
@@ -669,6 +688,12 @@ def _sync_kuzu_leads_into_worksheet(
             score_bonus=int(cr_cfg.get("score_bonus", 30)),
         )
     )
+    # Do-Not-Contact-Gate (DSGVO Art. 21) — auch der Kuzu-Sync-Pfad darf
+    # Widersprechende weder neu anlegen noch deren Zeilen aktualisieren.
+    # Bereits frueher exportierte Zeilen bleiben stehen (Entfernung = Owner-Aktion).
+    suppression = SuppressionList.load()
+    suppressed_companies = 0
+
     to_append: List[List[Any]] = []
     row_updates: List[tuple[int, List[Any]]] = []
     logged_example_row = False
@@ -682,6 +707,9 @@ def _sync_kuzu_leads_into_worksheet(
 
         reg_key = str(d.get("register_nr") or "").strip()
         names_gf = gf_by_reg.get(reg_key, [])
+        if _kuzu_company_is_suppressed(suppression, d, names_gf):
+            suppressed_companies += 1
+            continue
         gf_cell = (
             "; ".join(sorted(set(names_gf)))
             if names_gf
@@ -871,8 +899,13 @@ def _sync_kuzu_leads_into_worksheet(
         else:
             to_append.append(new_row)
 
+    if suppressed_companies:
+        logger.warning(
+            "Lead-Sync: %d Firma/Firmen durch Do-Not-Contact-Liste unterdrueckt.",
+            suppressed_companies,
+        )
     _flush_lead_row_writes(ws, update_rows=row_updates, append_rows_data=to_append)
-    return (len(neo_rows), len(ma_rows))
+    return (len(neo_rows) - suppressed_companies, len(ma_rows))
 
 
 def export_person_leads(
@@ -910,12 +943,19 @@ def export_person_leads(
         )
         if not persons:
             return 0
+        # Do-Not-Contact-Gate: natuerliche Personen (Name + Telefon!) sind der
+        # sensibelste Export-Pfad — Widersprechende werden hier hart gefiltert.
+        suppression = SuppressionList.load()
+        suppressed_persons = 0
         rows_out: List[List[Any]] = []
         for pr in persons:
             pid = str(pr.get("id") or "")
             name = str(pr.get("name") or "")
             phone = str(pr.get("phone") or "")
             plz = str(pr.get("plz") or "")
+            if suppression.is_suppressed(name=name, phone=phone):
+                suppressed_persons += 1
+                continue
             detail = compute_aggregated_person_detail(pid, db)
             cr_hit = cr_matcher.match_person(name, plz, phone)
             rows_out.append(
@@ -929,6 +969,12 @@ def export_person_leads(
                     "",
                 ]
             )
+
+    if suppressed_persons:
+        logger.warning(
+            "Personen-Leads: %d Person(en) durch Do-Not-Contact-Liste unterdrueckt.",
+            suppressed_persons,
+        )
 
     sh = open_workbook()
     try:
