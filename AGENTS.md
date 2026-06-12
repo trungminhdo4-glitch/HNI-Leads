@@ -127,6 +127,7 @@ pytest tests/ -v -k "test_liquidity"  # einzelne Test-Suite
 6. **BrightData Proxy**: Muss in `.env` aktiviert sein (`PROXY_ENABLED=true`) damit Proxy-Rotation greift.
 7. **Impressum-Scraper**: `ansprechpartner` wird vor Persistenz SHA-256-gehasht (DSGVO-konform).
 8. **shared-contracts**: Muss via GitHub installiert sein (`pip install -e ./shared_contracts`). Ohne läuft `run_osint_batch.py` nicht.
+9. **Do-Not-Contact-Gate (2026-06-12)**: Alle drei Export-Pfade (`batch_upsert_hni_to_sheet`, Legacy, OLF) filtern gegen `data/suppression_list.json` (gitignored) — Modul `legal_osint_tracker/suppression.py`, fail-closed bei kaputter Liste. Widerspruchs-Einträge NUR lokal pflegen, nie committen. Format: PRIVACY.md / Modul-Docstring.
 
 ## Debugging-Guide
 

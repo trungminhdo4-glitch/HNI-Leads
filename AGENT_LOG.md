@@ -1,4 +1,12 @@
 
+### 2026-06-12 - Do-Not-Contact-/Suppression-Guard (Fable 5)
+| Feld | Wert |
+|---|---|
+| Agent | Claude Code (Fable 5) |
+| Task | feat(privacy): `legal_osint_tracker/suppression.py` (DSGVO-Art.-21-Gate) — alle 3 Export-Pfade (batch_upsert, Legacy, OLF) filtern vor Sheet-I/O gegen `data/suppression_list.json` (gitignored). Feld-unabhaengiges Matching (Name/Firma/Register-Nr/E-Mail/Telefon), DE-Telefon-Normalisierung (+49≙0, Suffix-Match ab 7 Stellen), fail-closed bei unlesbarer Liste, Logs nur Zaehler. 14 Tests (nur Dummy-Fixtures), PRIVACY.md + AGENTS.md aktualisiert. |
+| Commit | siehe git log dieser Branch |
+| Ergebnis | OK: 219 passed / 1 skipped (Baseline 205/1) |
+
 ### 2026-06-12 01:30 - Push-Readiness-Checker (Fable 5)
 | Feld | Wert |
 |---|---|

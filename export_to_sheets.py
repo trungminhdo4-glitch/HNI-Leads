@@ -45,6 +45,7 @@ from legal_osint_tracker.pipelines.hinweis_generator import (
 )
 from legal_osint_tracker.pipelines.olf_classifier import OLFTier
 from legal_osint_tracker.pipelines.olf_export import OLFExporter
+from legal_osint_tracker.suppression import SuppressionList
 
 logger = logging.getLogger(__name__)
 
@@ -369,9 +370,18 @@ def batch_upsert_hni_to_sheet(
     """
     cid = correlation_id or str(uuid.uuid4())
 
+    # Do-Not-Contact-Gate VOR jedem Sheet-I/O (DSGVO Art. 21; fail-closed bei kaputter Liste)
+    profiles, suppressed_count = SuppressionList.load().filter_profiles(list(profiles))
+
     if not profiles:
         logger.info("[%s] batch_upsert: 0 Profile — nichts zu tun.", cid)
-        return {"updated": 0, "added": 0, "skipped": 0, "total": 0}
+        return {
+            "updated": 0,
+            "added": 0,
+            "skipped": 0,
+            "suppressed": suppressed_count,
+            "total": 0,
+        }
 
     ws = ensure_chad_sheet(spreadsheet_id, sheet_title, correlation_id=cid)
     col_map = verify_or_rebuild_headers(ws, CHAD_HEADERS)
@@ -416,14 +426,21 @@ def batch_upsert_hni_to_sheet(
         time.sleep(_BATCH_DELAY_SECONDS)
 
     logger.info(
-        "[%s] batch_upsert: %d gesamt, %d updated, %d neu, %d skippt.",
+        "[%s] batch_upsert: %d gesamt, %d updated, %d neu, %d skippt, %d suppressed.",
         cid,
         len(profiles),
         updated,
         added,
         0,
+        suppressed_count,
     )
-    return {"updated": updated, "added": added, "skipped": 0, "total": len(profiles)}
+    return {
+        "updated": updated,
+        "added": added,
+        "skipped": 0,
+        "suppressed": suppressed_count,
+        "total": len(profiles),
+    }
 
 
 def upsert_single_hni(
@@ -597,6 +614,14 @@ def run_export(
             _kuzu_hni_to_sheet_source_row(h)
             for h in store.get_leads({"min_score": float(min_score)})
         ]
+    suppression = SuppressionList.load()
+    rows_before_suppression = len(rows)
+    rows = [r for r in rows if not suppression.is_suppressed_row(r)]
+    if len(rows) < rows_before_suppression:
+        logger.warning(
+            "Legacy-Export: %d Zeile(n) durch Do-Not-Contact-Liste unterdrueckt.",
+            rows_before_suppression - len(rows),
+        )
     ws = _open_or_create_worksheet(sheet_name)
     _ensure_headers_legacy(ws)
     sheet_rows = [_row_to_sheet_row(row) for row in rows]
@@ -640,12 +665,23 @@ def run_olf_export(*, configure_logging: bool = True) -> int:
         except ValueError:
             return None
 
+    suppression = SuppressionList.load()
+    olf_suppressed = 0
     pairs: list[tuple[HNIProfile, OLFTier]] = []
     for row in rows:
         t = _tier_from_db(row.get("olf_tier"))
         if t is None or t == OLFTier.DISCARD:
             continue
-        pairs.append((_sqlite_row_to_hni(row), t))
+        profile = _sqlite_row_to_hni(row)
+        if suppression.is_suppressed_profile(profile):
+            olf_suppressed += 1
+            continue
+        pairs.append((profile, t))
+    if olf_suppressed:
+        logger.warning(
+            "OLF-Export: %d Lead(s) durch Do-Not-Contact-Liste unterdrueckt.",
+            olf_suppressed,
+        )
     if not pairs:
         logger.info("OLF-Export: keine Zeilen mit klassifiziertem olf_tier.")
         return 0
