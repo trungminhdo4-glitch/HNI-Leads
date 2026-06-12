@@ -63,3 +63,90 @@ def test_current_index_is_clean():
     assert violations == [], (
         "Index traegt verbotene Dateien — vor Push beheben:\n" + "\n".join(violations)
     )
+
+
+# ---------------------------------------------------------------------------
+# Maschineller Private-Check (gh repo view --json visibility) — fail-closed
+# ---------------------------------------------------------------------------
+def test_parse_github_slug_variants():
+    from scripts.check_push_readiness import parse_github_slug
+
+    assert parse_github_slug("https://github.com/owner/repo.git") == "owner/repo"
+    assert parse_github_slug("https://github.com/owner/repo") == "owner/repo"
+    assert parse_github_slug("git@github.com:owner/repo.git") == "owner/repo"
+    assert parse_github_slug("https://gitlab.com/owner/repo.git") is None
+    assert parse_github_slug("") is None
+
+
+def test_decide_visibility_private_only_on_explicit_private():
+    from scripts.check_push_readiness import (
+        VISIBILITY_NOT_PRIVATE,
+        VISIBILITY_PRIVATE,
+        decide_visibility,
+    )
+
+    status, _ = decide_visibility(0, '{"visibility": "PRIVATE"}', "")
+    assert status == VISIBILITY_PRIVATE
+    status, detail = decide_visibility(0, '{"visibility": "PUBLIC"}', "")
+    assert status == VISIBILITY_NOT_PRIVATE
+    assert "PUBLIC" in detail
+    # INTERNAL (GH Enterprise) ist NICHT private im Sinne des Gates
+    status, _ = decide_visibility(0, '{"visibility": "INTERNAL"}', "")
+    assert status == VISIBILITY_NOT_PRIVATE
+
+
+def test_decide_visibility_fails_closed_on_errors():
+    """Auth-Fehler, kaputtes JSON, fehlendes Feld => unverifiable, NIE private."""
+    from scripts.check_push_readiness import (
+        VISIBILITY_UNVERIFIABLE,
+        decide_visibility,
+    )
+
+    status, detail = decide_visibility(1, "", "gh: To get started with GitHub CLI, run gh auth login")
+    assert status == VISIBILITY_UNVERIFIABLE
+    assert "auth login" in detail
+    status, _ = decide_visibility(0, "kein json", "")
+    assert status == VISIBILITY_UNVERIFIABLE
+    status, _ = decide_visibility(0, "{}", "")
+    assert status == VISIBILITY_UNVERIFIABLE
+    status, _ = decide_visibility(0, '{"visibility": ""}', "")
+    assert status == VISIBILITY_UNVERIFIABLE
+
+
+def test_main_blocks_when_repo_not_private(monkeypatch, capsys):
+    import scripts.check_push_readiness as cpr
+
+    monkeypatch.setattr(
+        cpr, "check_remote_visibility", lambda: (cpr.VISIBILITY_NOT_PRIVATE, "visibility=PUBLIC")
+    )
+    rc = cpr.main([])
+    out = capsys.readouterr().out
+    assert rc == cpr.EXIT_BLOCKED
+    assert "NICHT PUSHEN" in out
+
+
+def test_main_require_private_gates_on_unverifiable(monkeypatch, capsys):
+    import scripts.check_push_readiness as cpr
+
+    monkeypatch.setattr(
+        cpr, "check_remote_visibility", lambda: (cpr.VISIBILITY_UNVERIFIABLE, "gh nicht eingeloggt")
+    )
+    rc = cpr.main(["--require-private"])
+    assert rc == cpr.EXIT_PRIVATE_UNVERIFIED
+    # Ohne --require-private bleibt es push-ready mit manuellem Pflichtschritt
+    rc = cpr.main([])
+    out = capsys.readouterr().out
+    assert rc == cpr.EXIT_READY
+    assert "MANUELL" in out
+
+
+def test_main_passes_gate_when_machine_verified_private(monkeypatch, capsys):
+    import scripts.check_push_readiness as cpr
+
+    monkeypatch.setattr(
+        cpr, "check_remote_visibility", lambda: (cpr.VISIBILITY_PRIVATE, "gh bestaetigt")
+    )
+    rc = cpr.main(["--require-private"])
+    out = capsys.readouterr().out
+    assert rc == cpr.EXIT_READY
+    assert "maschinell" in out
