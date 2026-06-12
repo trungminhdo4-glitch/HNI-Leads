@@ -148,6 +148,10 @@ olf:
     luxury: 0.25
     ba_intent: 0.25
     ma_listing: 0.15
+  # Confidence-Daempfung bei insolvenz_flag=True (0.0 = harte Aussortierung,
+  # 1.0 = keine Daempfung). Insolvenz ist ein Negativsignal fuer Kaufkraft.
+  # Optionaler Key — fehlt er, gilt 0.0.
+  insolvenz_penalty: 0.0
   worksheet_name: "OLF_Pipeline"
   worksheets:
     hot: "OLF_HOT"
