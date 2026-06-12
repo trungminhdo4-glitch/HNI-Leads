@@ -1,4 +1,12 @@
 
+### 2026-06-12 - merge_profiles Edge-Case-Fixierung (Fable 5)
+| Feld | Wert |
+|---|---|
+| Agent | Claude Code (Fable 5) |
+| Task | test(models): 8 Edge-Case-Tests fuer merge_profiles (Duplikat-Aufloesung im Kuzu-Sync): Insolvenz-Flag ueberlebt Merge in beide Richtungen, register_nr-Konflikt-Asymmetrie (a gewinnt) dokumentiert, OLF-Tier-Ordnung inkl. None, created_at=fruehestes Discovery-Datum, Leerstring-Normalisierung zu None, exit_value None-vs-0.0, Source-Dedupe-Reihenfolge, Kontaktfeld-Praeferenz. Vorher nur Happy-Path getestet. |
+| Commit | siehe git log dieser Branch |
+| Ergebnis | OK: 231 passed / 1 skipped (vorher 223/1) |
+
 ### 2026-06-12 - Suppression-Gate auf Kuzu-Sync + Personen-Leads ausgeweitet (Fable 5)
 | Feld | Wert |
 |---|---|
