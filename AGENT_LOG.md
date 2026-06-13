@@ -38,3 +38,11 @@
 | Task | feat(scoring): ConfidenceAggregator daempft Confidence bei insolvenz_flag (Lead-Qualitaet; insolvent != HNI-Kaeufer); konfigurierbar via settings.olf.insolvenz_penalty |
 | Commit | `32f5c26` auf agent/fable5/20260612-hni-push-readiness |
 | Ergebnis | OK: 205 passed/1 skipped; Push-Readiness 0 Blocker/38 ahead |
+
+### 2026-06-13 - Push-Readiness-Gate + Branch-Push (Fable 5 Orchestrator)
+| Feld | Wert |
+|---|---|
+| Agent | Claude Code (Fable 5) |
+| Task | Push-Readiness-Gate durchgefuehrt und agent/fable5/20260612-hni-push-readiness auf origin gepusht. Checker: 202 getrackte Dateien, 0 Blocker, 0 dirty Files, 44 Commits ahead main; gh CLI nicht eingeloggt (PRIVATE manuell bestaetigt durch Owner am 2026-06-13 — explizite Freigabe). Testsuite: 244 passed / 1 skipped (135.77s). Push: origin/agent/fable5/20260612-hni-push-readiness @ 12427d2. |
+| Commit | log-Eintrag-Commit folgt |
+| Ergebnis | OK: 0 Blocker / 244 Tests gruen / Branch erfolgreich gepusht |
