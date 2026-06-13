@@ -167,13 +167,24 @@ class SuppressionList:
         return False
 
     def is_suppressed_profile(self, profile: HNIProfile) -> bool:
-        return self.is_suppressed(
+        if self.is_suppressed(
             name=profile.name,
             company=profile.company_affiliation,
             register_nr=profile.register_nr,
             email=profile.kontakt_email,
             phone=profile.kontakt_telefon,
-        )
+        ):
+            return True
+        # Juristische Person: der Firmenname steht in ``name``, nicht in
+        # ``company_affiliation`` (das ist die Firma einer natuerlichen Person).
+        # Ohne diese Pruefung wuerde ein {"company": "X GmbH"}-Eintrag ein
+        # Firmen-Profil nie blocken (DSGVO Art. 21 Bypass). Spiegelt die
+        # Robustheit von is_suppressed_row (firmenname gegen Company-Liste).
+        if profile.entity_type == "juristische_person" and self.is_suppressed(
+            company=profile.name
+        ):
+            return True
+        return False
 
     def is_suppressed_row(self, row: dict[str, Any]) -> bool:
         """Prueft eine buyer_leads-/Kuzu-Sheet-Row (Keys: firmenname, geschaeftsfuehrer, ...)."""

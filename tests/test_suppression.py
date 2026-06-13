@@ -133,6 +133,35 @@ def test_profile_matches_via_email(tmp_path):
     assert sup.is_suppressed_profile(blocked) is True
 
 
+def test_profile_company_suppressed_by_company_field(tmp_path):
+    """Regression: {"company": "X GmbH"} muss ein juristische_person-Profil blocken.
+
+    Frueher kam der Firmenname nur als ``name`` (gegen _names) durch; der
+    ``company``-Parameter erhielt company_affiliation (=None fuer Firmen) -> ein
+    Company-Eintrag blockte ein Firmen-Profil nie (DSGVO Art. 21 Bypass).
+    """
+    path = _write_list(tmp_path, [{"company": "Sperr GmbH"}])
+    sup = SuppressionList.load(path)
+    blocked = _profile(name="Sperr GmbH")  # juristische_person, company_affiliation=None
+    assert sup.is_suppressed_profile(blocked) is True
+
+
+def test_profile_natural_person_company_affiliation_still_suppressed(tmp_path):
+    """Guard: natuerliche Person mit gesperrter Firmen-Zugehoerigkeit bleibt geblockt.
+
+    Schuetzt gegen den naiven Fix (company=profile.name), der die Firmen-
+    Zugehoerigkeit einer Person nicht mehr pruefen wuerde.
+    """
+    path = _write_list(tmp_path, [{"company": "Beispiel GmbH"}])
+    sup = SuppressionList.load(path)
+    blocked = _profile(
+        entity_type="natuerliche_person",
+        name="Max Beispiel",
+        company_affiliation="Beispiel GmbH",
+    )
+    assert sup.is_suppressed_profile(blocked) is True
+
+
 def test_row_matches_firmenname_and_geschaeftsfuehrer(tmp_path):
     path = _write_list(tmp_path, [{"name": "Max Beispiel"}, {"company": "Sperr GmbH"}])
     sup = SuppressionList.load(path)
