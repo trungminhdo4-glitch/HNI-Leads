@@ -1,4 +1,12 @@
 
+### 2026-06-13 - fix(suppression): DSGVO-Art.-21-Bypass bei Firmen-Profilen (Opus)
+| Feld | Wert |
+|---|---|
+| Agent | Claude Code (Opus 4.8) |
+| Task | Read-only Scout meldete Kandidat; selbst verifiziert + Scout-Fix korrigiert. `is_suppressed_profile()` blockte juristische Personen nie per `{"company": "X GmbH"}`-Eintrag (Firmenname steht in `name`, `company`-Param bekam company_affiliation=None). Fix additiv + entity-type-aware (NICHT der naive `company=profile.name`, der die Firmen-Zugehoerigkeit natuerlicher Personen gebrochen haette). Branch `agent/opus/20260613-hni-suppression-fix` off push-readiness-HEAD, nach origin gepusht (NICHT nach main — main ist 22 Commits hinter der aktiven Linie; NICHT in den fremden push-readiness-Branch committet). |
+| Commit | `0e359c0` (push: origin/agent/opus/20260613-hni-suppression-fix) |
+| Ergebnis | OK — Bug rot→gruen bewiesen, 20 passed in test_suppression.py, kein Regress |
+
 ### 2026-06-13 10:00 - Apollo-Import-Contract (Fable 5 Run 5)
 | Feld | Wert |
 |---|---|
