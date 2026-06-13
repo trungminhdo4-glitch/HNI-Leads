@@ -1,4 +1,12 @@
 
+### 2026-06-13 10:00 - Apollo-Import-Contract (Fable 5 Run 5)
+| Feld | Wert |
+|---|---|
+| Agent | Claude Code (Fable 5) |
+| Task | feat(import): scripts/import_apollo_leads.py + tests/test_import_apollo_leads.py — Apollo-Aggregator → HNI Import-Contract (CONDITIONAL-GO per APOLLO_HNI_INTEGRATION_PLAN.md). CLI mit --dry-run DEFAULT / --execute; Quality-Gates MIN_QUALITY_SCORE=5, MIN_EMAIL_QUALITY=50 als benannte Konstanten; liquidity_score=0.0 + liquidity_score_json={"source":"apollo_import"}; Dedup via merge_profiles; Suppression-Gate via SuppressionList.is_suppressed_row() (identischer Pfad wie batch_upsert + lead_sheet). 38 neue Tests (synthetische Fixtures). AGENTS.md + AGENT_LOG.md aktualisiert. |
+| Commit | siehe git log dieser Branch |
+| Ergebnis | OK: 282 passed / 1 skipped (vorher 244/1) |
+
 ### 2026-06-12 - merge_profiles Edge-Case-Fixierung (Fable 5)
 | Feld | Wert |
 |---|---|
