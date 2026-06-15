@@ -1,4 +1,12 @@
 
+### 2026-06-15 - feat(hni): Apollo-Feeder-Scaffold + Contract-Drift-Guard + CLI-Fix (Opus 4.8)
+| Feld | Wert |
+|---|---|
+| Agent | Claude Code (Opus 4.8) |
+| Task | Apollo→HNI konsolidiert. Apollo hat EIGENES Git-Repo (@a9f6175) OHNE Remote (SPOF) → Voll-History-Bundle nach `D:\backups\git-bundles-20260615\` (verifiziert, kein git init noetig). Neu `feeds/apollo/` auf Branch `agent/opus48/20260615-apollo-hni-migration`: `contract.py` = Header-/Schema-Drift-Guard (`validate_header`/`is_feeder_healthy`, deklariert die von `import_apollo_leads.py` gelesenen Spalten) + README + `tests/test_apollo_feed_contract.py`. Fix: `import_apollo_leads.py` sys.path-Insert (CLI lief standalone nicht: ModuleNotFoundError legal_osint_tracker). Operativ-Datenpfad `data/feeds/apollo/` gitignored (data/ + *.csv → keine PII in Git). Dry-run gegen echte CSV, counts-only: enriched 783→202 Quality-Leads, 0 geschrieben. |
+| Commit | `(dieser Commit)` auf `agent/opus48/20260615-apollo-hni-migration` (NICHT gepusht, NICHT main) |
+| Ergebnis | OK — 56 passed (47 import + 9 contract); py_compile gruen; `git diff --cached --check` clean. **BEFUND:** KEIN aktuelles Apollo-CSV hat die kritische Spalte `tier` → Import erzeugt Leads ohne Luxus-/OLF-Signal (Default 0.1). Owner/Apollo: `tier` exportieren ODER Mapping anpassen. |
+
 ### 2026-06-13 - fix(suppression): DSGVO-Art.-21-Bypass bei Firmen-Profilen (Opus)
 | Feld | Wert |
 |---|---|

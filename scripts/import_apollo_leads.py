@@ -23,8 +23,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from legal_osint_tracker.models.hni_profile import HNIProfile, merge_profiles
-from legal_osint_tracker.suppression import SuppressionList
+# Projektroot in sys.path, damit der CLI-Aufruf `python scripts/import_apollo_leads.py`
+# das legal_osint_tracker-Package findet (ohne PYTHONPATH oder editable install).
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from legal_osint_tracker.models.hni_profile import HNIProfile, merge_profiles  # noqa: E402
+from legal_osint_tracker.suppression import SuppressionList  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
