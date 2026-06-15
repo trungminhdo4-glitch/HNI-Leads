@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -197,6 +198,9 @@ build_firmenname = _mod.build_firmenname
 build_geschaeftsfuehrer = _mod.build_geschaeftsfuehrer
 build_sitz = _mod.build_sitz
 apollo_row_to_db_dict = _mod.apollo_row_to_db_dict
+safe_log_name = _mod.safe_log_name
+mask_person_name = _mod.mask_person_name
+looks_like_company = _mod.looks_like_company
 MIN_QUALITY_SCORE = _mod.MIN_QUALITY_SCORE
 MIN_EMAIL_QUALITY = _mod.MIN_EMAIL_QUALITY
 
@@ -584,3 +588,87 @@ class TestRunImportLiquidityProvenance:
         assert row["liquidity_score"] == pytest.approx(0.0)
         parsed_json = json.loads(row["liquidity_score_json"])
         assert parsed_json.get("source") == "apollo_import"
+
+
+# ===========================================================================
+# Privacy: keine Personennamen im Klartext in Logs (DSGVO-Datenminimierung)
+# ===========================================================================
+
+class TestLooksLikeCompany:
+    def test_legal_form_marks_company(self):
+        assert looks_like_company("Synthetic Luxus GmbH") is True
+        assert looks_like_company("Beispiel AG") is True
+        assert looks_like_company("Muster UG (haftungsbeschraenkt)") is True
+
+    def test_bare_person_name_is_not_company(self):
+        assert looks_like_company("Hans Mustermann") is False
+        assert looks_like_company("") is False
+
+
+class TestMaskPersonName:
+    def test_masks_each_token_to_initial(self):
+        assert mask_person_name("Hans Mustermann") == "H*** M***"
+
+    def test_empty_name_is_anonymous(self):
+        assert mask_person_name("") == "<anonym>"
+
+
+class TestSafeLogName:
+    def test_company_name_logged_in_clear(self):
+        assert safe_log_name({"firmenname": "Synthetic Luxus GmbH"}) == "Synthetic Luxus GmbH"
+
+    def test_person_fallback_name_is_masked(self):
+        # firmenname == full_name (company_name war leer) -> potenzielle Person
+        assert safe_log_name({"firmenname": "Hans Mustermann"}) == "H*** M***"
+
+    def test_missing_name_is_unbekannt(self):
+        assert safe_log_name({}) == "Unbekannt"
+
+
+class TestImportLogsNoPII:
+    """run_import darf keinen rechtsformlosen (Personen-)Namen im Klartext loggen."""
+
+    PERSON_FALLBACK_ROW: dict[str, str] = {
+        **SYNTHETIC_ROW_HIGH_QUALITY,
+        "company_name": "",            # -> firmenname faellt auf full_name zurueck
+        "first_name": "Friedrich",
+        "last_name": "Geheimhalt",
+        "full_name": "Friedrich Geheimhalt",
+        "offene_gf_name": "",
+        "email": "f.geheimhalt@example.test",
+    }
+
+    def test_dry_run_does_not_log_person_name(self, tmp_path, caplog):
+        csv_path = _write_synthetic_csv(tmp_path, [self.PERSON_FALLBACK_ROW])
+        db_path = _create_minimal_db(tmp_path)
+        sup_path = _write_suppression(tmp_path, [])
+
+        with caplog.at_level(logging.INFO):
+            run_import(
+                csv_path=csv_path,
+                db_path=db_path,
+                suppression_path=sup_path,
+                dry_run=True,
+            )
+
+        # Klartext-Personenname darf NICHT in den Logs erscheinen ...
+        assert "Geheimhalt" not in caplog.text
+        assert "Friedrich Geheimhalt" not in caplog.text
+        # ... die maskierte Form aber schon (Sample-Log im dry_run).
+        assert "F*** G***" in caplog.text
+
+    def test_execute_insert_does_not_log_person_name(self, tmp_path, caplog):
+        csv_path = _write_synthetic_csv(tmp_path, [self.PERSON_FALLBACK_ROW])
+        db_path = _create_minimal_db(tmp_path)
+        sup_path = _write_suppression(tmp_path, [])
+
+        with caplog.at_level(logging.INFO):
+            run_import(
+                csv_path=csv_path,
+                db_path=db_path,
+                suppression_path=sup_path,
+                dry_run=False,
+            )
+
+        assert "Geheimhalt" not in caplog.text
+        assert "F*** G***" in caplog.text

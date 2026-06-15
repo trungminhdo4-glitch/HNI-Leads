@@ -83,6 +83,46 @@ def normalize_confidence(email_quality_str: str | None) -> float:
         return 0.0
 
 
+# Personenbezogene Namen duerfen nicht im Klartext geloggt werden (DSGVO-
+# Datenminimierung). firmenname ist meist ein Firmenname (kein PII), faellt aber
+# auf einen Personennamen zurueck wenn company_name leer ist (build_firmenname).
+# Heuristik: enthaelt der Name eine Rechtsform-Marke, ist es eine Firma und darf
+# geloggt werden; sonst potenziell eine natuerliche Person -> maskieren.
+_COMPANY_LEGAL_FORMS = frozenset({
+    "gmbh", "mbh", "ag", "ug", "kg", "kgaa", "ohg", "gbr", "se", "ek", "ev",
+    "ltd", "inc",
+})
+_MASK_SUFFIX = "***"
+
+
+def looks_like_company(name: str) -> bool:
+    """True wenn der Name eine Rechtsform-Marke traegt (z.B. GmbH, AG, UG)."""
+    tokens = name.lower().replace("(", " ").replace(")", " ").split()
+    normalized = {token.strip(".,") for token in tokens}
+    return bool(normalized & _COMPANY_LEGAL_FORMS)
+
+
+def mask_person_name(name: str) -> str:
+    """Maskiert einen Personennamen fuer Logs: Initiale je Token + '***'."""
+    tokens = [token for token in name.split() if token]
+    if not tokens:
+        return "<anonym>"
+    return " ".join(token[0] + _MASK_SUFFIX for token in tokens)
+
+
+def safe_log_name(record: dict[str, Any]) -> str:
+    """Privacy-sichere firmenname-Form fuer Logs.
+
+    Firmennamen mit Rechtsform werden unveraendert geloggt (keine PII);
+    rechtsformlose Namen (moegliche natuerliche Personen aus dem full_name-
+    Fallback) werden maskiert. Konservativ: im Zweifel wird maskiert.
+    """
+    name = (record.get("firmenname") or "").strip()
+    if not name:
+        return "Unbekannt"
+    return name if looks_like_company(name) else mask_person_name(name)
+
+
 def build_firmenname(row: dict[str, str]) -> str:
     """Baut Firmenname aus Apollo-Daten zusammen; Fallback auf full_name."""
     cn = (row.get("company_name") or "").strip()
@@ -269,7 +309,7 @@ def _merge_and_update(
     )
     logger.info(
         "Merge: firmenname=%s olf_tier=%s -> %s",
-        existing_row["firmenname"],
+        safe_log_name(existing_row),
         existing_profile.olf_tier,
         merged.olf_tier,
     )
@@ -335,7 +375,7 @@ def run_import(
             suppressed_count += 1
             logger.info(
                 "Suppression-Gate: firmenname=%s — uebersprungen",
-                db_dict.get("firmenname"),
+                safe_log_name(db_dict),
             )
             continue
         approved.append(db_dict)
@@ -352,7 +392,7 @@ def run_import(
             len(approved),
         )
         for i, d in enumerate(approved[:3]):
-            logger.info("Sample %d: firmenname=%s", i + 1, d.get("firmenname"))
+            logger.info("Sample %d: firmenname=%s", i + 1, safe_log_name(d))
         return {
             "total": len(rows),
             "filtered_out": filtered_out,
@@ -372,7 +412,7 @@ def run_import(
             if existing is not None:
                 _merge_and_update(conn, existing, db_dict, now_iso)
                 merged += 1
-                logger.info("Merge: %s", firmenname)
+                logger.info("Merge: %s", safe_log_name(db_dict))
             else:
                 cols = ", ".join(db_dict.keys())
                 placeholders = ", ".join("?" for _ in db_dict)
@@ -381,7 +421,7 @@ def run_import(
                     list(db_dict.values()),
                 )
                 inserted += 1
-                logger.info("Insert: %s", firmenname)
+                logger.info("Insert: %s", safe_log_name(db_dict))
         conn.commit()
 
     logger.info(
