@@ -1,4 +1,12 @@
 
+### 2026-06-15 - fix(hni): Apollo-Feeder-Contract als Pre-Import-Gate + tier-Degradation (Opus 4.8)
+| Feld | Wert |
+|---|---|
+| Agent | Claude Code (Opus 4.8) |
+| Task | `feeds/apollo/contract.py` jetzt als echtes Pre-Import-Gate in `import_apollo_leads.run_import` verdrahtet: `assert_feeder_contract(header)` bricht FAIL-CLOSED ab bei fehlenden hart-kritischen Spalten (quality_1_10 / email_quality / email) oder Name-Spalte (ApolloFeederContractError → main() Exit 2). `tier` von CRITICAL nach SIGNAL verschoben: Fehlen = kontrollierte, SICHTBARE Degradation (Warnung + `tier_missing`-Zaehler in Dry-run/Result), KEINE Ableitung (aus seniority/quality erfundenes Luxus-Tier waere falsches Signal). **KORREKTUR Vor-Befund:** „kein Apollo-CSV hat tier" war ein BOM-Artefakt (tier ist 1. Spalte mit BOM; Ad-hoc-Check las utf-8 statt utf-8-sig). Echter Feeder `berlin_decision_makers_enriched.csv` HAT tier (24 Spalten, BOM, verifiziert). |
+| Commit | `(dieser Commit)` auf `agent/opus48/20260615-apollo-hni-migration` (NICHT gepusht) |
+| Ergebnis | OK — 64 passed (8 neu); py_compile gruen; `git diff --cached --check` clean. Dry-run real (counts-only): enriched 783→202 Quality (1 ohne tier-Wert), Exit 0; RAW `berlin_decision_makers.csv` → **fail-closed Exit 2** (fehlt email_quality+quality_1_10) statt vorher still 0 zu importieren. |
+
 ### 2026-06-15 - feat(hni): Apollo-Feeder-Scaffold + Contract-Drift-Guard + CLI-Fix (Opus 4.8)
 | Feld | Wert |
 |---|---|

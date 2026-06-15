@@ -203,6 +203,7 @@ mask_person_name = _mod.mask_person_name
 looks_like_company = _mod.looks_like_company
 MIN_QUALITY_SCORE = _mod.MIN_QUALITY_SCORE
 MIN_EMAIL_QUALITY = _mod.MIN_EMAIL_QUALITY
+ApolloFeederContractError = _mod.ApolloFeederContractError
 
 
 # ===========================================================================
@@ -362,6 +363,40 @@ class TestRunImportDryRun:
         assert result["filtered_out"] == 1
         assert result["suppressed"] == 0
         assert result["inserted"] == 0
+
+
+class TestFeederContractGate:
+    """Pre-Import-Gate: fail-closed bei fehlenden hart-kritischen Spalten; tier = Degradation."""
+
+    def test_missing_hard_critical_column_fails_closed(self, tmp_path):
+        # Zeile OHNE email_quality-Spalte -> Header verletzt den Contract -> Abbruch VOR Import.
+        row = {k: v for k, v in SYNTHETIC_ROW_HIGH_QUALITY.items() if k != "email_quality"}
+        csv_path = _write_synthetic_csv(tmp_path, [row])
+        db_path = _create_minimal_db(tmp_path)
+        sup_path = _write_suppression(tmp_path, [])
+        with pytest.raises(ApolloFeederContractError):
+            run_import(csv_path=csv_path, db_path=db_path, suppression_path=sup_path, dry_run=True)
+        # DB unberuehrt
+        with sqlite3.connect(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM buyer_leads").fetchone()[0] == 0
+
+    def test_missing_tier_column_degrades_but_imports(self, tmp_path):
+        # Zeile OHNE tier-Spalte -> KEIN Abbruch, aber sichtbar als tier_missing gezaehlt.
+        row = {k: v for k, v in SYNTHETIC_ROW_HIGH_QUALITY.items() if k != "tier"}
+        csv_path = _write_synthetic_csv(tmp_path, [row])
+        db_path = _create_minimal_db(tmp_path)
+        sup_path = _write_suppression(tmp_path, [])
+        result = run_import(csv_path=csv_path, db_path=db_path, suppression_path=sup_path, dry_run=True)
+        assert result["tier_missing"] == 1
+        assert result["dry_run"] == 1
+        assert result["inserted"] == 0
+
+    def test_full_header_has_zero_tier_missing(self, tmp_path):
+        csv_path = _write_synthetic_csv(tmp_path, [SYNTHETIC_ROW_HIGH_QUALITY])
+        db_path = _create_minimal_db(tmp_path)
+        sup_path = _write_suppression(tmp_path, [])
+        result = run_import(csv_path=csv_path, db_path=db_path, suppression_path=sup_path, dry_run=True)
+        assert result["tier_missing"] == 0
 
 
 class TestRunImportQualityGate:

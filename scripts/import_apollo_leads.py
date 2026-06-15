@@ -29,6 +29,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from feeds.apollo.contract import ApolloFeederContractError, assert_feeder_contract  # noqa: E402
 from legal_osint_tracker.models.hni_profile import HNIProfile, merge_profiles  # noqa: E402
 from legal_osint_tracker.suppression import SuppressionList  # noqa: E402
 
@@ -351,8 +352,21 @@ def run_import(
     # 1. CSV laden
     with open(csv_path, encoding="utf-8-sig") as fh:
         reader = csv.DictReader(fh)
+        header = list(reader.fieldnames or [])
         rows: list[dict[str, str]] = list(reader)
     logger.info("Apollo CSV geladen: %d Records aus %s", len(rows), csv_path.name)
+
+    # 1b. Pre-Import-Gate: Header gegen den Feeder-Contract pruefen.
+    #     Fail-closed bei fehlenden hart-kritischen / Name-Spalten (ApolloFeederContractError);
+    #     tier-Absenz wird unten kontrolliert degradiert (KEIN stiller Qualitaetsverlust).
+    contract_report = assert_feeder_contract(header)
+    if contract_report["missing_signal"]:
+        logger.warning(
+            "Apollo-CSV ohne Signal-Spalte(n) %s — kein Luxus-/OLF-Signal; Leads erhalten "
+            "konservativen Default (luxury_score=0.1, olf_tier=None, luxury_buyer_signal=0). "
+            "KEIN Tier abgeleitet (waere erfundenes Signal).",
+            ", ".join(contract_report["missing_signal"]),
+        )
 
     # 2. Quality-Gate
     passing = [r for r in rows if row_passes_quality_gate(r, min_quality, min_email_quality)]
@@ -373,6 +387,7 @@ def run_import(
     # 4. Konvertieren + Suppression pro Record prüfen
     approved: list[dict[str, Any]] = []
     suppressed_count = 0
+    tier_missing = 0  # genehmigte Leads ohne tier -> kontrollierte Degradation (sichtbar)
     for raw_row in passing:
         db_dict = apollo_row_to_db_dict(raw_row, now_iso)
         # Suppression via is_suppressed_row — exakt dieselbe Methode wie
@@ -384,6 +399,8 @@ def run_import(
                 safe_log_name(db_dict),
             )
             continue
+        if not (raw_row.get("tier") or "").strip():
+            tier_missing += 1
         approved.append(db_dict)
 
     logger.info(
@@ -394,8 +411,10 @@ def run_import(
 
     if dry_run:
         logger.info(
-            "DRY-RUN — kein Schreibzugriff. %d Records wuerden importiert.",
+            "DRY-RUN — kein Schreibzugriff. %d Records wuerden importiert "
+            "(%d davon OHNE tier -> kein Luxus-Signal).",
             len(approved),
+            tier_missing,
         )
         for i, d in enumerate(approved[:3]):
             logger.info("Sample %d: firmenname=%s", i + 1, safe_log_name(d))
@@ -405,6 +424,7 @@ def run_import(
             "suppressed": suppressed_count,
             "inserted": 0,
             "merged": 0,
+            "tier_missing": tier_missing,
             "dry_run": 1,
         }
 
@@ -443,6 +463,7 @@ def run_import(
         "suppressed": suppressed_count,
         "inserted": inserted,
         "merged": merged,
+        "tier_missing": tier_missing,
         "dry_run": 0,
     }
 
@@ -542,6 +563,9 @@ def main(argv: list[str] | None = None) -> int:
             min_quality=args.min_quality,
             min_email_quality=args.min_email_quality,
         )
+    except ApolloFeederContractError as exc:
+        logger.error("Feeder-Contract verletzt — Import abgebrochen (fail-closed): %s", exc)
+        return 2
     except Exception as exc:
         logger.error("Import fehlgeschlagen: %s", exc)
         raise

@@ -18,6 +18,9 @@ from feeds.apollo.contract import (  # noqa: E402
     APOLLO_CRITICAL_COLUMNS,
     APOLLO_KNOWN_COLUMNS,
     APOLLO_NAME_COLUMNS,
+    APOLLO_SIGNAL_COLUMNS,
+    ApolloFeederContractError,
+    assert_feeder_contract,
     find_apollo_csv,
     is_feeder_healthy,
     validate_header,
@@ -30,8 +33,40 @@ _FULL_HEADER = sorted(APOLLO_KNOWN_COLUMNS)
 def test_full_header_is_healthy() -> None:
     assert is_feeder_healthy(_FULL_HEADER)
     assert validate_header(_FULL_HEADER) == {
-        "missing_critical": [], "missing_name": [], "missing_known": [],
+        "missing_critical": [], "missing_name": [], "missing_signal": [], "missing_known": [],
     }
+
+
+def test_missing_tier_is_degradation_not_failure() -> None:
+    """tier fehlt -> Feeder bleibt 'healthy' (kontrollierte Degradation, kein Abbruch)."""
+    header = [c for c in _FULL_HEADER if c != "tier"]
+    assert is_feeder_healthy(header)
+    report = validate_header(header)
+    assert report["missing_signal"] == ["tier"]
+    assert report["missing_critical"] == []
+
+
+def test_assert_passes_without_tier_and_returns_report() -> None:
+    header = [c for c in _FULL_HEADER if c != "tier"]
+    report = assert_feeder_contract(header)  # darf NICHT werfen
+    assert report["missing_signal"] == ["tier"]
+
+
+def test_assert_raises_on_missing_hard_critical() -> None:
+    header = [c for c in _FULL_HEADER if c != "email_quality"]
+    with pytest.raises(ApolloFeederContractError):
+        assert_feeder_contract(header)
+
+
+def test_assert_raises_on_missing_name() -> None:
+    header = [c for c in _FULL_HEADER if c not in {"company_name", "full_name"}]
+    with pytest.raises(ApolloFeederContractError):
+        assert_feeder_contract(header)
+
+
+def test_tier_is_signal_not_critical() -> None:
+    assert "tier" in APOLLO_SIGNAL_COLUMNS
+    assert "tier" not in APOLLO_CRITICAL_COLUMNS
 
 
 def test_missing_critical_column_detected() -> None:
