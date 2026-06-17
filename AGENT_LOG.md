@@ -126,3 +126,26 @@ Backfill + Pilot-Doku.
 | Task | `chore(hni): harden debug artifact ignores` — `captcha_*.png` und `*.wav` zum gitignore hinzugefuegt. Verhindert zukuenftige untracked Captcha-/Audio-Artefakte. Bestehende 6 getrackte Files in `scripts/` (`captcha_audio.wav`, `captcha_image_*.png`, `debug_*.html`) bleiben getrackt — `git rm --cached` ist Owner-Gate (separate PII-History-Purge-Entscheidung). |
 | Commit | `54df44a` |
 | Ergebnis | OK: keine Verhaltensaenderung fuer bestehende Files; neue Captcha-/WAV-Dateien werden ab jetzt nicht mehr versehentlich getrackt. |
+
+---
+
+## Reconciliation-Block 2026-06-17 — MiniMax M3 Engineering-Loop
+
+MiniMax M3 (M3) Execution-Pass nach Opus 4.8 + MiniMax M3 Audit.
+Eine engineering-Schleife: Apollo-Operator-Readiness-Verifier.
+
+### Cluster D — Apollo-Operator-Readiness-Check (fa1b661, 2026-06-17)
+| Feld | Wert |
+|---|---|
+| Agent | MiniMax M3 (Execution) |
+| Task | `scripts/verify_apollo_operator_ready.py` (260 Z.) + `tests/test_verify_apollo_operator_ready.py` (12 Tests gruen). Read-only Verifier mit 5 Check-Dimensionen: required_files_present + contract_public_api_ok + script_loadable_with_run_import + tests_present_and_complete + documentation_present_and_complete. Optional `--synthetic-csv <PFAD>` fuehrt echten run_import(csv, db_path=None, dry_run=True) aus und gibt run_summary zurueck. NIEMALS echte Apollo-Daten, NIEMALS --execute. |
+| Commit | `fa1b661` auf `agent/opus48/20260615-apollo-hni-migration` |
+| Ergebnis | OK: 12 Tests gruen. Echte HNI-Verifikation: is_ready=True, 0 missing_files, contract.py 5424 B, script 22132 B, docs/ 4438 B, alle 5 checks OK. Synthetic dry-run mit 5-Zeilen-Syn-CSV: 4 would_import, 0 inserted, 0 merged, write_mode=dry_run. Kein PII im Output (excluded_samples enthaelt nur marker + address). Kein Apollo-Import. Kein DB-Write. Kein Push. |
+
+### M3 Engineering-Loop Notes
+| Feld | Wert |
+|---|---|
+| Agent | MiniMax M3 (Execution) |
+| Task | Engineering-Loop nach Opus 4.8 + MiniMax M3 Audit. Phase 0 verifiziert lokal (HOS main @ a9e4edb+2, HNI 820586d+3, AKB 778f093). HNI-only Phase 4: Apollo-Readiness-Verifier. Subagenten wurden abgebrochen, daher direkter Execute-Loop. |
+| Commit | (kein HNI-Commit ausser fa1b661) |
+| Ergebnis | 1 Commit lokal: HNI Apollo-Readiness `fa1b661` (auf HNI-Branch). 12 neue Tests gruen. Kein Apollo-Import, keine PII, kein DB-Write, kein Push. AKB nicht angefasst (fremder WIP respektiert). |
