@@ -399,6 +399,55 @@ class TestFeederContractGate:
         assert result["tier_missing"] == 0
 
 
+class TestDryRunSummaryReport:
+    """Operator-Dry-run-Report: vollstaendige Zaehler, write_mode, KEINE PII."""
+
+    def test_summary_has_would_import_and_write_mode(self, tmp_path):
+        csv_path = _write_synthetic_csv(tmp_path, [SYNTHETIC_ROW_HIGH_QUALITY, SYNTHETIC_ROW_BELOW_QUALITY])
+        db_path = _create_minimal_db(tmp_path)
+        sup_path = _write_suppression(tmp_path, [])
+
+        result = run_import(csv_path=csv_path, db_path=db_path, suppression_path=sup_path, dry_run=True)
+
+        assert result["would_import"] == 1          # nur die High-Quality-Zeile
+        assert result["write_mode"] == "dry_run"
+        assert result["input_file"] == csv_path.name
+        assert result["degraded_count"] == 0
+        assert result["missing_signal_columns"] == []
+
+    def test_would_import_equals_inserted_plus_merged_in_execute(self, tmp_path):
+        csv_path = _write_synthetic_csv(tmp_path, [SYNTHETIC_ROW_HIGH_QUALITY])
+        db_path = _create_minimal_db(tmp_path)
+        sup_path = _write_suppression(tmp_path, [])
+
+        result = run_import(csv_path=csv_path, db_path=db_path, suppression_path=sup_path, dry_run=False)
+
+        assert result["write_mode"] == "execute"
+        assert result["would_import"] == result["inserted"] + result["merged"] == 1
+
+    def test_summary_json_contains_no_pii(self, tmp_path):
+        """Der serialisierbare Report darf keinen Personennamen/keine Mail enthalten."""
+        person_row = {
+            **SYNTHETIC_ROW_HIGH_QUALITY,
+            "company_name": "",
+            "first_name": "Friedrich",
+            "last_name": "Geheimhalt",
+            "full_name": "Friedrich Geheimhalt",
+            "offene_gf_name": "",
+            "email": "f.geheimhalt@example.test",
+            "phone": "+49 30 7654321",
+        }
+        csv_path = _write_synthetic_csv(tmp_path, [person_row])
+        db_path = _create_minimal_db(tmp_path)
+        sup_path = _write_suppression(tmp_path, [])
+
+        result = run_import(csv_path=csv_path, db_path=db_path, suppression_path=sup_path, dry_run=True)
+        serialized = json.dumps(result)
+
+        for pii in ("Geheimhalt", "Friedrich", "f.geheimhalt@example.test", "7654321"):
+            assert pii not in serialized, f"PII im Dry-run-Report: {pii}"
+
+
 class TestRunImportQualityGate:
     """Nur Records >= MIN_QUALITY_SCORE und >= MIN_EMAIL_QUALITY duerfen importiert werden."""
 

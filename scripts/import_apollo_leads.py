@@ -419,12 +419,17 @@ def run_import(
         for i, d in enumerate(approved[:3]):
             logger.info("Sample %d: firmenname=%s", i + 1, safe_log_name(d))
         return {
+            "input_file": csv_path.name,
             "total": len(rows),
             "filtered_out": filtered_out,
             "suppressed": suppressed_count,
+            "would_import": len(approved),
             "inserted": 0,
             "merged": 0,
             "tier_missing": tier_missing,
+            "degraded_count": tier_missing,
+            "missing_signal_columns": contract_report["missing_signal"],
+            "write_mode": "dry_run",
             "dry_run": 1,
         }
 
@@ -458,12 +463,17 @@ def run_import(
         filtered_out,
     )
     return {
+        "input_file": csv_path.name,
         "total": len(rows),
         "filtered_out": filtered_out,
         "suppressed": suppressed_count,
+        "would_import": inserted + merged,
         "inserted": inserted,
         "merged": merged,
         "tier_missing": tier_missing,
+        "degraded_count": tier_missing,
+        "missing_signal_columns": contract_report["missing_signal"],
+        "write_mode": "execute",
         "dry_run": 0,
     }
 
