@@ -31,6 +31,8 @@ build/
 # Debug-Outputs
 debug_*.png
 debug_*.html
+captcha_*.png
+*.wav
 smoke_test.py
 smoke_test_e2e.py
 e2e_results.json
