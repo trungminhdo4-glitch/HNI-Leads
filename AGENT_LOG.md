@@ -86,3 +86,43 @@
 | Task | Push-Readiness-Gate durchgefuehrt und agent/fable5/20260612-hni-push-readiness auf origin gepusht. Checker: 202 getrackte Dateien, 0 Blocker, 0 dirty Files, 44 Commits ahead main; gh CLI nicht eingeloggt (PRIVATE manuell bestaetigt durch Owner am 2026-06-13 — explizite Freigabe). Testsuite: 244 passed / 1 skipped (135.77s). Push: origin/agent/fable5/20260612-hni-push-readiness @ 12427d2. |
 | Commit | log-Eintrag-Commit folgt |
 | Ergebnis | OK: 0 Blocker / 244 Tests gruen / Branch erfolgreich gepusht |
+
+---
+
+## Reconciliation-Block 2026-06-17 — MiniMax M3 + Opus 4.8 Post-Audit
+
+MiniMax M3 Read-Only-Audit (2026-06-17) identifizierte 4+ Commits zwischen
+Push-Readiness (13.06.) und aktuellem Branch-Stand ohne AGENT_LOG-Eintrag.
+Backfill + Pilot-Doku.
+
+### Cluster A — Apollo-Aggregator Feeder (9ff3277, 2026-06-13)
+| Feld | Wert |
+|---|---|
+| Agent | Claude Code (Fable 5) |
+| Task | `feeds/apollo/contract.py` + `scripts/import_apollo_leads.py` + `tests/test_apollo_feed_contract.py` + `tests/test_import_apollo_leads.py`. Feeder-Contract deklariert hart-kritische Spalten (`quality_1_10`, `email_quality`, `email`) + Name-Spalte (`company_name`/`full_name`); `tier` als kontrollierte Degradation. `assert_feeder_contract()` fail-closed bei fehlenden Pflichtspalten. `--dry-run` default, `--execute` opt-in. `safe_log_name()` maskiert Personennamen ohne Rechtsform-Marke in Logs (DSGVO-Datenminimierung). |
+| Commit | `9ff3277` (Contract) + `0e359c0` (Suppression-Fix: Firmen-Profile per company-Eintrag blocken, DSGVO Art. 21) auf Branch `agent/opus/20260613-hni-suppression-fix` |
+| Ergebnis | OK: 244 passed + 1 skipped (letzte verifizierte Messung 2026-06-13); Apollo-Import operativ VORBEREITET, aber `data/feeds/apollo/` existiert NICHT. |
+
+### Cluster B — Apollo-Suppression-Doku + Dry-Run-Report (4f6fe6a + 57c825a, 2026-06-13/15)
+| Feld | Wert |
+|---|---|
+| Agent | Claude Code (Fable 5) |
+| Task | `scripts/import_apollo_leads.py` erweitert um vollstaendigen Operator-Dry-Run-Report (`would_import`, `write_mode`, `tier_missing`, `degraded_count`, `missing_signal_columns`, `dry_run`-Flag, `inserted/merged` immer 0 im Dry-Run). Suppression-Gate zaehlt unterdrueckte Eintraege; Quality-Gate filtert Sub-Threshold. Output als JSON-Print. |
+| Commit | `4f6fe6a` (Doku) + `57c825a` (Dry-Run-Report) auf `agent/opus48/20260615-apollo-hni-migration` |
+| Ergebnis | OK: Dry-Run-Report verifiziert (MiniMax M3 + Opus 4.8 am 2026-06-17 mit 5-Zeilen-Syn* CSV: 4 would_import, 0 inserted/merged, write_mode=dry_run). |
+
+### Cluster C — Apollo-Migration + MiniMax-Opus Audit-Reconciliation (1f9094e + Opus-Commits 2026-06-17)
+| Feld | Wert |
+|---|---|
+| Agent | MiniMax M3 (read-only) + Claude Opus 4.8 (Execution) |
+| Task | (1) MiniMax M3 Audit 2026-06-17: HNI `buyer_leads.db` 28 Tage stale (LastWrite 19.05.2026 22:59:43), Apollo-Import operativ tot (`data/feeds/apollo/` fehlt), AKB `CURRENT_STATE.md` 4 Tage veraltet. (2) Opus 4.8 Synthetic-Pilot: externe synthetische CSV in `D:\temp\hni_apollo\synthetic_apollo_test.csv` (5 Zeilen, 24 Spalten, UTF-8-BOM, Syn* prefix) via `--csv <path> --dry-run` → 4 would_import, 0 DB-Writes, `buyer_leads.db` LastWriteTime unveraendert. (3) Test-Klasse `TestSyntheticDryRunOperatorPath` (3 Tests) + `docs/apollo_synthetic_pilot.md` (Operator-Doku mit Flags, Output-Schema, Owner-Action-Sequenz). (4) gitignore-Erweiterung: `captcha_*.png`, `*.wav` (Pattern-only; bestehende getrackte Files NICHT via `git rm --cached`). |
+| Commit | `1f9094e` (vorhanden) + `08fb02f` (Synthetic-Pilot) + `54df44a` (gitignore) + `778f093` (AKB-Correction, separates Repo) |
+| Ergebnis | OK: 17 passed (14 bestehende Contract-Tests + 3 neue Synthetic-Pilot-Tests); keine DB-Writes; keine PII; Apollo-Pfad ist jetzt Operator-testbar ohne Repository-Clutter. Apollo-PII-History-Purge und main-push bleiben Owner-Gated. |
+
+### Hygiene-Note (54df44a, 2026-06-17)
+| Feld | Wert |
+|---|---|
+| Agent | Claude Opus 4.8 |
+| Task | `chore(hni): harden debug artifact ignores` — `captcha_*.png` und `*.wav` zum gitignore hinzugefuegt. Verhindert zukuenftige untracked Captcha-/Audio-Artefakte. Bestehende 6 getrackte Files in `scripts/` (`captcha_audio.wav`, `captcha_image_*.png`, `debug_*.html`) bleiben getrackt — `git rm --cached` ist Owner-Gate (separate PII-History-Purge-Entscheidung). |
+| Commit | `54df44a` |
+| Ergebnis | OK: keine Verhaltensaenderung fuer bestehende Files; neue Captcha-/WAV-Dateien werden ab jetzt nicht mehr versehentlich getrackt. |
