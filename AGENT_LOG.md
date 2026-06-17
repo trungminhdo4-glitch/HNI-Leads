@@ -1,4 +1,12 @@
 
+### 2026-06-17 - fix(hni): portabler Test-Repo-Root (MiniMax-M3-Audit) (Opus 4.8)
+| Feld | Wert |
+|---|---|
+| Agent | Claude Code (Opus 4.8) |
+| Task | Adversariales Audit der MiniMax-M3-Arbeit (per Subagent + selbst verifiziert): `tests/test_verify_apollo_operator_ready.py` hatte `HNI_ROOT = Path("D:/projects/HNI Leads/legal_osint_berlin")` hartcodiert -> bricht auf jeder anderen Maschine/CI (HIGH). Fix: `Path(__file__).resolve().parents[1]`. (Audit-Hinweis sagte parents[2]; selbst verifiziert -> korrekt ist parents[1], da Test in tests/ liegt.) |
+| Commit | `a87b7ce` auf `agent/opus48/20260615-apollo-hni-migration` (kein Push) |
+| Ergebnis | OK — 12 Tests gruen; py_compile gruen. MiniMax-Verifier sonst sauber (read-only, keine Secrets/PII). |
+
 ### 2026-06-17 - feat(hni): Apollo Operator-Dry-run-Report vervollstaendigt (Opus 4.8)
 | Feld | Wert |
 |---|---|
