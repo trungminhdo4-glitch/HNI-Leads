@@ -1,4 +1,12 @@
 
+### 2026-06-17 - feat(hni): Apollo Operator-Dry-run-Report vervollstaendigt (Opus 4.8)
+| Feld | Wert |
+|---|---|
+| Agent | Claude Code (Opus 4.8) |
+| Task | `run_import` gab `would_import` (Anzahl der Records, die importiert wuerden) nur via Log aus, nicht im strukturierten Return → Operator konnte den Dry-run nicht maschinell auswerten. Return jetzt additiv erweitert: `input_file`, `would_import`, `degraded_count`, `missing_signal_columns`, `write_mode` (dry_run/execute). Alle bestehenden Keys unveraendert. +3 Tests inkl. No-PII-Assertion auf dem serialisierten Report (json.dumps darf keinen Personennamen/Mail/Phone enthalten). |
+| Commit | `57c825a` auf `agent/opus48/20260615-apollo-hni-migration` (kein Push) |
+| Ergebnis | OK — 67 Apollo-Tests gruen; **Full Suite 313 passed, 1 skipped** (85s); py_compile gruen. Contract-Gate + Suppression-Gate unveraendert aktiv. |
+
 ### 2026-06-15 - fix(hni): Apollo-Feeder-Contract als Pre-Import-Gate + tier-Degradation (Opus 4.8)
 | Feld | Wert |
 |---|---|
