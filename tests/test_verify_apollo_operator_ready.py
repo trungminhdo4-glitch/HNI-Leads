@@ -11,8 +11,9 @@ from pathlib import Path
 
 import pytest
 
-# HNI-Repo-Root als Path-Default
-HNI_ROOT = Path("D:/projects/HNI Leads/legal_osint_berlin")
+# HNI-Repo-Root portabel ableiten (tests/<this>.py -> parents[1] = Repo-Root),
+# kein hardcodierter Windows-Pfad (sonst bricht der Test auf anderen Maschinen/CI).
+HNI_ROOT = Path(__file__).resolve().parents[1]
 if str(HNI_ROOT) not in sys.path:
     sys.path.insert(0, str(HNI_ROOT))
 
