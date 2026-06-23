@@ -66,6 +66,7 @@ def _sqlite_row_to_hni(row: dict[str, Any]) -> HNIProfile:
         luxury_signals=luxury_signals,
         ba_intent_score=float(row.get("ba_intent_score") or 0.0),
         olf_tier=row.get("olf_tier"),
+        risk_score=float(row.get("risk_score") or 0.0),  # Backlog #28
         exit_value_eur=row.get("exit_value_eur"),
         exit_event=row.get("exit_event"),
         company_affiliation=row.get("company_affiliation"),
@@ -100,8 +101,60 @@ class SqliteLeadStore(LeadStore):
         self._db_path = db_path if db_path is not None else get_buyer_leads_db_path()
 
     def upsert_lead(self, lead: HNIProfile) -> None:
-        """Nicht Teil des Export-Pfads (FIX 5); v3 nutzt weiterhin ``upsert_buyer_leads_v3``."""
-        raise NotImplementedError("SqliteLeadStore.upsert_lead — v3-Pipeline nicht an LeadStore angebunden")
+        """Backlog #36: Real-UPSERT fuer einzelne HNI-Profile in ``buyer_leads``.
+
+        Verwendet ON CONFLICT(register_nr) mit COALESCE fuer nicht-zerstoererische Updates.
+        Existierende Werte bleiben erhalten, sofern das neue Profil dort nichts enthaelt.
+        """
+        if not self._db_path.exists():
+            raise FileNotFoundError(f"DB nicht gefunden: {self._db_path}")
+        ensure_buyer_leads_hni_profile_columns(self._db_path)
+        now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        # liquidity_score_json ist NOT NULL im Basis-Schema — Default '{}' beim Insert.
+        with sqlite3.connect(self._db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO buyer_leads (
+                    register_nr, firmenname, liquidity_score, liquidity_score_json,
+                    confidence, luxury_score, ba_intent_score, risk_score,
+                    entity_type, insolvenz_flag, olf_tier,
+                    email, telefon, impressum_url,
+                    entdeckt_am, zuletzt_aktualisiert
+                ) VALUES (?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(register_nr) DO UPDATE SET
+                    firmenname=COALESCE(NULLIF(excluded.firmenname, ''), buyer_leads.firmenname),
+                    liquidity_score=COALESCE(excluded.liquidity_score, buyer_leads.liquidity_score),
+                    confidence=COALESCE(excluded.confidence, buyer_leads.confidence),
+                    luxury_score=COALESCE(excluded.luxury_score, buyer_leads.luxury_score),
+                    ba_intent_score=COALESCE(excluded.ba_intent_score, buyer_leads.ba_intent_score),
+                    risk_score=COALESCE(excluded.risk_score, buyer_leads.risk_score),
+                    entity_type=COALESCE(excluded.entity_type, buyer_leads.entity_type),
+                    insolvenz_flag=COALESCE(excluded.insolvenz_flag, buyer_leads.insolvenz_flag),
+                    olf_tier=COALESCE(excluded.olf_tier, buyer_leads.olf_tier),
+                    email=COALESCE(NULLIF(excluded.email, ''), buyer_leads.email),
+                    telefon=COALESCE(NULLIF(excluded.telefon, ''), buyer_leads.telefon),
+                    impressum_url=COALESCE(NULLIF(excluded.impressum_url, ''), buyer_leads.impressum_url),
+                    zuletzt_aktualisiert=excluded.zuletzt_aktualisiert
+                """,
+                (
+                    lead.register_nr or lead.name,
+                    lead.name,
+                    float(lead.liquidity_score),
+                    float(lead.confidence),
+                    float(lead.luxury_score),
+                    float(lead.ba_intent_score),
+                    float(lead.risk_score),
+                    lead.entity_type,
+                    1 if lead.insolvenz_flag else 0,
+                    lead.olf_tier,
+                    lead.kontakt_email or "",
+                    lead.kontakt_telefon or "",
+                    lead.impressum_url or "",
+                    lead.created_at.isoformat() if lead.created_at else now_iso,
+                    now_iso,
+                ),
+            )
+            conn.commit()
 
     def fetch_row_dicts_for_sheet(self, min_score: float) -> list[dict[str, Any]]:
         """Rohzeilen wie bisher für den klassischen Sheet-Export (inkl. ``liquidity_score_json``)."""
@@ -160,14 +213,18 @@ class SqliteLeadStore(LeadStore):
 
     def get_leads_by_olf_tier(self, tier: str) -> list[HNIProfile]:
         want = str(tier).strip().upper()
-        return [p for p in self.get_leads({"olf_export": True}) if (p.olf_tier or "").upper() == want]
+        return [
+            p for p in self.get_leads({"olf_export": True}) if (p.olf_tier or "").upper() == want
+        ]
 
 
 class KuzuLeadStore(LeadStore):
     """Liest/schreibt HNIProfile-Knoten in Kùzu (OLF am Knoten nicht persistiert → Filter ggf. leer)."""
 
     def __init__(self, kuzu_db_path: str | None = None) -> None:
-        raw = (kuzu_db_path or "").strip() or str((get_settings().get("kuzu") or {}).get("db_path") or "./data/kuzu")
+        raw = (kuzu_db_path or "").strip() or str(
+            (get_settings().get("kuzu") or {}).get("db_path") or "./data/kuzu"
+        )
         resolved = resolve_kuzu_database_path(raw)
         self._kuzu_file = resolved
         self._kuzu_dir = str(resolved.parent)
@@ -225,7 +282,9 @@ class KuzuLeadStore(LeadStore):
         return out
 
     def get_leads_by_olf_tier(self, tier: str) -> list[HNIProfile]:
-        return [p for p in self.get_leads() if (p.olf_tier or "").upper() == str(tier).strip().upper()]
+        return [
+            p for p in self.get_leads() if (p.olf_tier or "").upper() == str(tier).strip().upper()
+        ]
 
 
 def get_lead_store(backend: str | None = None) -> LeadStore:

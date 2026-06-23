@@ -249,11 +249,7 @@ def _score_to_json(score: LiquidityScore) -> str:
 
 def _insolvenz_name_set(leads: list[InsolvenzLead]) -> set[str]:
     """Normalisiert Firmenbezeichnungen für Trefferprüfungen (lowercase, trim)."""
-    return {
-        x.firmenname.strip().lower()
-        for x in leads
-        if x.firmenname and x.firmenname.strip()
-    }
+    return {x.firmenname.strip().lower() for x in leads if x.firmenname and x.firmenname.strip()}
 
 
 def _profile_merge_key(p: HNIProfile) -> str:
@@ -293,9 +289,7 @@ def _exit_luxury_score(event: ExitEvent) -> float:
     return min(1.0, (event.exit_value_eur or 0) / 500_000_000.0)
 
 
-def _filter_by_min_score(
-    profiles: list[HNIProfile], min_score: float
-) -> list[HNIProfile]:
+def _filter_by_min_score(profiles: list[HNIProfile], min_score: float) -> list[HNIProfile]:
     """Behält nur Profile mit ``max(liquidity, luxury) >= min_score``."""
     out: list[HNIProfile] = []
     for p in profiles:
@@ -304,9 +298,7 @@ def _filter_by_min_score(
     return out
 
 
-def _filter_by_confidence_floor(
-    profiles: list[HNIProfile], floor: float
-) -> list[HNIProfile]:
+def _filter_by_confidence_floor(profiles: list[HNIProfile], floor: float) -> list[HNIProfile]:
     """Untere Confidence-Grenze (Signal-Noise); Schwelle aus ``settings.olf``."""
     return [p for p in profiles if p.confidence >= float(floor)]
 
@@ -317,7 +309,21 @@ def upsert_buyer_leads_v3(
     *,
     dry_run: bool,
 ) -> int:
-    """Schreibt HR-Felder plus HNI-Spalten in ``buyer_leads`` (idempotent, ON CONFLICT)."""
+    """Schreibt HR-Felder plus HNI-Spalten in ``buyer_leads`` (idempotent, ON CONFLICT).
+
+    Erwartetes Tuple-Schema pro Firma (Reihenfolge, optionale Felder per Index):
+        [0] company   (CompanyRecord)
+        [1] liq       (LiquidityScore)
+        [2] score_json (str)
+        [3] hni       (HNIProfile)
+        [4] is_nat    (int 0/1, default 0)
+        [5] is_asset  (int 0/1, default 0)
+        [6] discovered_emails (str, default "")
+        [7] document_authors  (str, default "")
+        [8] risk_score_for_upsert (Optional[float]) — None = kein News-Scan in diesem Run,
+            COALESCE erhaelt bestehenden Wert; float = explizit dieser Wert ueberschreibt.
+        [9] last_news_check_iso (Optional[str]) — None = kein News-Scan, existing bleibt.
+    """
     now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     sql_rows: list[tuple[Any, ...]] = []
     for row_data in company_rows:
@@ -331,16 +337,15 @@ def upsert_buyer_leads_v3(
         is_asset = row_data[5] if len(row_data) > 5 else 0
         discovered_emails = row_data[6] if len(row_data) > 6 else ""
         document_authors = row_data[7] if len(row_data) > 7 else ""
-        lux_sig = (
-            json.dumps(hni.luxury_signals, ensure_ascii=True)
-            if hni.luxury_signals
-            else ""
-        )
+        # Optional indices 8/9: nur uebergeben wenn explizit gesetzt.
+        # Andernfalls: risk_score_for_upsert = None (= COALESCE erhaelt),
+        #              last_news_check_iso = None (kein Update).
+        risk_score_for_upsert: Optional[float] = row_data[8] if len(row_data) > 8 else None
+        last_news_check_iso: Optional[str] = row_data[9] if len(row_data) > 9 else None
+        lux_sig = json.dumps(hni.luxury_signals, ensure_ascii=True) if hni.luxury_signals else ""
         insol_i = 1 if hni.insolvenz_flag else 0
         imp_url = (
-            getattr(company, "impressum_url", None)
-            or getattr(hni, "impressum_url", None)
-            or ""
+            getattr(company, "impressum_url", None) or getattr(hni, "impressum_url", None) or ""
         )
         sql_rows.append(
             (
@@ -375,7 +380,7 @@ def upsert_buyer_leads_v3(
                 hni.role,
                 hni.hinweis,
                 hni.entity_subtype,
-                float(hni.risk_score),
+                risk_score_for_upsert,
                 is_nat,
                 is_asset,
                 0,
@@ -383,12 +388,11 @@ def upsert_buyer_leads_v3(
                 discovered_emails,
                 document_authors,
                 imp_url,
+                last_news_check_iso,
             )
         )
     if dry_run:
-        logger.info(
-            "Dry-run: %d Zeilen würden in buyer_leads (v3) geschrieben.", len(sql_rows)
-        )
+        logger.info("Dry-run: %d Zeilen würden in buyer_leads (v3) geschrieben.", len(sql_rows))
         return len(sql_rows)
     with sqlite3.connect(db_path) as conn:
         conn.executemany(
@@ -402,8 +406,8 @@ def upsert_buyer_leads_v3(
                 olf_tier, ba_intent_score,
                 exit_value_eur, exit_event, company_affiliation, role, hinweis, entity_subtype, risk_score,
                 is_natural_person, asset_holding_company, luxury_buyer_signal, hni_trust_score,
-                discovered_emails, document_authors, impressum_url
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                discovered_emails, document_authors, impressum_url, last_news_check
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(register_nr) DO UPDATE SET
                 firmenname=excluded.firmenname,
                 geschaeftsfuehrer=COALESCE(excluded.geschaeftsfuehrer, buyer_leads.geschaeftsfuehrer),
@@ -441,7 +445,8 @@ def upsert_buyer_leads_v3(
                 hni_trust_score=excluded.hni_trust_score,
                 discovered_emails=COALESCE(excluded.discovered_emails, buyer_leads.discovered_emails),
                 document_authors=COALESCE(excluded.document_authors, buyer_leads.document_authors),
-                impressum_url=COALESCE(excluded.impressum_url, buyer_leads.impressum_url)
+                impressum_url=COALESCE(excluded.impressum_url, buyer_leads.impressum_url),
+                last_news_check=COALESCE(excluded.last_news_check, buyer_leads.last_news_check)
             """,
             sql_rows,
         )
@@ -476,9 +481,7 @@ def _build_hni(
     )
 
 
-def _apply_impressum(
-    h: HNIProfile, imp: ImpressumData | None, c: CompanyRecord
-) -> HNIProfile:
+def _apply_impressum(h: HNIProfile, imp: ImpressumData | None, c: CompanyRecord) -> HNIProfile:
     """Kontaktfelder und Impressum-URL aus ``ImpressumData`` bzw. Firmendaten."""
     if imp is None:
         return h.model_copy(
@@ -489,9 +492,7 @@ def _apply_impressum(
         )
     return h.model_copy(
         update={
-            "kontakt_name": imp.ansprechpartner
-            or c.geschaeftsfuehrer
-            or h.kontakt_name,
+            "kontakt_name": imp.ansprechpartner or c.geschaeftsfuehrer or h.kontakt_name,
             "kontakt_email": imp.email or c.email or h.kontakt_email,
             "kontakt_telefon": imp.telefon or c.telefon or h.kontakt_telefon,
             "impressum_url": imp.impressum_url or h.impressum_url,
@@ -592,9 +593,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
     all_raw = " ".join(x.raw_text for x in h_listings) if h_listings else ""
 
     out_profiles: list[HNIProfile] = []
-    to_db: list[
-        Any
-    ] = []  # tuple[CompanyRecord, float, str, HNIProfile, int, int, str, str]
+    to_db: list[Any] = []  # tuple[CompanyRecord, float, str, HNIProfile, int, int, str, str]
 
     # Pre-loop: Baukultur (batch, 1x/Tag), Lobbyregister, StartupMonitor Instanzen
     baukultur_companies: set[str] = set()
@@ -607,9 +606,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                     if name:
                         baukultur_companies.add(name.lower())
             if baukultur_companies:
-                logger.info(
-                    "Baukultur: %d beteiligte Firmen geladen.", len(baukultur_companies)
-                )
+                logger.info("Baukultur: %d beteiligte Firmen geladen.", len(baukultur_companies))
         except Exception:
             logger.debug("Baukultur Pre-Fetch fehlgeschlagen.")
 
@@ -652,9 +649,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
             )
         else:
             announcements = ba.get_reports(c.firmenname)
-            ba_blob = " ".join(
-                f"{(a.volltext_snippet or '')} {a.kategorie}" for a in announcements
-            )
+            ba_blob = " ".join(f"{(a.volltext_snippet or '')} {a.kategorie}" for a in announcements)
             intent = BAIntentAnalyzer().analyze(ba_blob, c.firmenname)
             liq = sc_liq.score(c, announcements)
         in_ins = (c.firmenname or "").strip().lower() in insol_set
@@ -754,9 +749,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 )
 
                 ubo_crawler = TransparenzregisterCrawler()
-                ubos = ubo_crawler.search_ubo(
-                    str(c2.register_nr or ""), str(c2.firmenname)
-                )
+                ubos = ubo_crawler.search_ubo(str(c2.register_nr or ""), str(c2.firmenname))
                 if ubos:
                     import sqlite3 as _sql
 
@@ -774,9 +767,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                                 u.ubo_residence_city,
                                 u.ubo_nationality,
                                 u.source_url,
-                                u.found_at.isoformat()
-                                if getattr(u, "found_at", None)
-                                else "",
+                                u.found_at.isoformat() if getattr(u, "found_at", None) else "",
                             ),
                         )
                         ubo_records += 1
@@ -834,9 +825,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                         c2.firmenname,
                     )
             except Exception:
-                logger.debug(
-                    "HR-Bekanntmachungen fehlgeschlagen fuer %s", c2.firmenname
-                )
+                logger.debug("HR-Bekanntmachungen fehlgeschlagen fuer %s", c2.firmenname)
 
         # LinkedIn Dork: GF-Profile via site:linkedin.com/in/ DDG-Suche
         if cfg.include_linkedin and not cfg.dry_run:
@@ -912,9 +901,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 from scripts.external.metagoofil_wrapper import MetadataExtractor
 
                 extractor = MetadataExtractor()
-                metas = extractor.extract_from_website(
-                    str(c2.website or ""), str(c2.firmenname)
-                )
+                metas = extractor.extract_from_website(str(c2.website or ""), str(c2.firmenname))
                 authors = [m.author for m in metas if m.author]
                 if authors:
                     document_authors = ", ".join(authors[:5])
@@ -927,22 +914,32 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 logger.debug("Metagoofil fehlgeschlagen fuer %s", c2.firmenname)
 
         # Palantir Enrichment: Negativ-News (Risiko) + Graph (Netzwerk)
-        risk_score = 0.0
+        # Backlog #27 + #26:
+        #   - risk_score_for_upsert: None wenn News NICHT gescannt (COALESCE erhaelt bestehend).
+        #   - last_news_check_iso: None wenn nicht gescannt, sonst now-ISO.
+        #   - Auch bei RSS-Fehler: last_news_check wird gesetzt (signalisiert "wir haben
+        #     geschaut"), risk_score bleibt None (kein Ueberschreiben eines evtl. bestehenden).
+        risk_score_for_upsert: Optional[float] = None
+        last_news_check_iso: Optional[str] = None
         if cfg.include_negative_news and not cfg.dry_run:
             try:
                 news_crawler = _get_news_crawler()
                 articles = news_crawler.fetch_for_company(c2.firmenname)
-                risk_score = company_risk_score(articles)
-                hni0 = hni0.model_copy(update={"risk_score": float(risk_score)})
-                if risk_score > 0.3:
+                risk_score_for_upsert = float(company_risk_score(articles))
+                hni0 = hni0.model_copy(update={"risk_score": risk_score_for_upsert})
+                last_news_check_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+                if risk_score_for_upsert > 0.3:
                     logger.warning(
                         "RISIKO: %s risk_score=%.2f (%d Artikel)",
                         c2.firmenname,
-                        risk_score,
+                        risk_score_for_upsert,
                         len(articles),
                     )
             except Exception:
                 logger.debug("Negativ-News fehlgeschlagen fuer %s", c2.firmenname)
+                # Backlog #26: Auch bei Fehlern last_news_check setzen (sichtbares Signal).
+                # risk_score_for_upsert bleibt None, damit COALESCE existing erhaelt.
+                last_news_check_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
         if cfg.enable_graph and not cfg.dry_run:
             try:
@@ -964,12 +961,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
 
         # Q1: Bundesstiftung Baukultur — Projektbeteiligung (>10M EUR, Berlin, Pre-Fetch)
         baukultur_flag = (
-            1
-            if (
-                baukultur_companies
-                and str(c2.firmenname).lower() in baukultur_companies
-            )
-            else 0
+            1 if (baukultur_companies and str(c2.firmenname).lower() in baukultur_companies) else 0
         )
         if baukultur_flag:
             logger.info("BAUKULTUR: %s an Grossprojekt beteiligt.", c2.firmenname)
@@ -1037,6 +1029,8 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 is_asset,
                 discovered_emails,
                 document_authors,
+                risk_score_for_upsert,
+                last_news_check_iso,
             )
         )
         if not cfg.dry_run and state_path is not None:
@@ -1045,9 +1039,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 "run_id": run_uuid,
                 "last_register_nr": c.register_nr,
                 "processed": sorted(processed_set),
-                "timestamp": datetime.now(timezone.utc)
-                .replace(microsecond=0)
-                .isoformat(),
+                "timestamp": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
             }
             state_path.write_text(json.dumps(state_body), encoding="utf-8")
 
@@ -1139,9 +1131,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
     out_olf = cfg.output in ("olf", "all")
     if out_sql:
         ensure_buyer_leads_hni_profile_columns(db_path)
-        to_write: list[
-            Any
-        ] = []  # tuple[CompanyRecord, float, str, HNIProfile, int, int, str, str]
+        to_write: list[Any] = []  # tuple[CompanyRecord, float, str, HNIProfile, int, int, str, str]
         if final:
             final_keys = {_profile_merge_key(p) for p in final}
             for row in to_db:
@@ -1157,8 +1147,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 if any(_profile_merge_key(row[3]) == mk for row in to_db):
                     continue
                 reg = (p.register_nr or "").strip() or (
-                    "NP-"
-                    + hashlib.sha256(f"{p.name}|{p.sources}".encode()).hexdigest()[:26]
+                    "NP-" + hashlib.sha256(f"{p.name}|{p.sources}".encode()).hexdigest()[:26]
                 )
                 stub = CompanyRecord(
                     firmenname=p.name,
@@ -1168,9 +1157,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                     registergericht="",
                     status="unbekannt",
                     letzte_eintragung_datum=None,
-                    quelle_url=(
-                        p.sources[0] if p.sources else "https://placeholder.invalid/np"
-                    ),
+                    quelle_url=(p.sources[0] if p.sources else "https://placeholder.invalid/np"),
                     abfrage_timestamp=datetime.now(UTC),
                 )
                 pj = p.model_copy(update={"register_nr": reg})
@@ -1271,9 +1258,7 @@ def _parse() -> DiscoveryV3Config:
         action="store_true",
         help="Bundesstiftung Baukultur (1x/Tag)",
     )
-    p.add_argument(
-        "--include-lobbyregister", action="store_true", help="Lobbyregister Bundestag"
-    )
+    p.add_argument("--include-lobbyregister", action="store_true", help="Lobbyregister Bundestag")
     p.add_argument(
         "--include-startup-monitor",
         action="store_true",
@@ -1433,9 +1418,7 @@ def main() -> int:
 
     cid = set_correlation_id()
     ensure_project_file_logging()
-    logging.basicConfig(
-        level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
-    )
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     logger.info("[%s] Discovery v3: Starte Pipeline.", cid)
     c = _parse()
     r = run_pipeline(c)
