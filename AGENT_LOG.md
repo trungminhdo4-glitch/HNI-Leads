@@ -1,4 +1,12 @@
 
+### 2026-06-23 - fix(hni): Wave 24 — risk_score Persistenz + Lead-Store UPSERT + Health-Check (Opus 4.8)
+| Feld | Wert |
+|---|---|
+| Agent | Claude Code (Opus 4.8) |
+| Task | HNI-Optimization-Wave: 4 P0-Backlog-Items (#26, #27, #28, #36) gefixt + 1 NEW Aggregator (pipeline_health_check). Beweis: 6 neue Tests in test_risk_score_persistence.py, alle gruen; volle Suite 334/1 (kein Regress). Health-Check 7/7 OK auf echtem buyer_leads.db. |
+| Commit | `4de2782` auf `agent/opus48/20260623-hni-optimization-wave24` (kein Push) |
+| Ergebnis | OK — Backlog #26 (last_news_check Persistenz bei Erfolg UND RSS-Fehler), #27 (risk_score COALESCE-Erhalt bei skip), #28 (risk_score Re-Hydrat in HNIProfile), #36 (SqliteLeadStore.upsert_lead). NEU: pipeline_health_check.py (1-Command Aggregator fuer DB/Schema/Risk/Enrichment/Graph/Apollo). Branch neu, nicht gepusht — gleicher Owner-Push-Workflow wie vorher (PRIVATE-Verify manuell noetig). |
+
 ### 2026-06-17 - fix(hni): portabler Test-Repo-Root (MiniMax-M3-Audit) (Opus 4.8)
 | Feld | Wert |
 |---|---|
