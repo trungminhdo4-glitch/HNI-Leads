@@ -260,6 +260,11 @@ def scout_hni_quality(
                     "erwartet list oder dict mit 'entries' key, gefunden: %s",
                     type(data).__name__,
                 )
+                # Wave 30: malformed-Flag fuer Gate
+                result["supp_list_malformed"] = (
+                    f"unerwartete Struktur: {type(data).__name__} "
+                    f"(erwartet list oder dict mit 'entries' key)"
+                )
         except (OSError, json.JSONDecodeError) as e:
             # Wave 29: Statt pass → expliziter Warning-Log, damit Operator
             # mitbekommt dass die Suppression-Liste ignoriert wird.
@@ -268,6 +273,9 @@ def scout_hni_quality(
                 "Suppression-Gate laeuft mit leerer Liste",
                 e,
             )
+            # Wave 30: malformed-Flag fuer Gate (Gate behandelt das als
+            # optionalen Hard-Fail — s. run_hni_quality_gate)
+            result["supp_list_malformed"] = f"JSON parse error: {e}"
 
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -286,7 +294,8 @@ def main(argv: list[str] | None = None) -> int:
         description=(
             "HNI Read-Only Quality Scout — aggregiert Metriken aus buyer_leads.db. "
             "STRICT read-only. Kein Schreibzugriff, kein Sheets-Export. "
-            "Wave 29: --gate Mode fuer Quality-Gate."
+            "Wave 29: --gate Mode fuer Quality-Gate. "
+            "Wave 30: --init-suppression-list und --strict."
         )
     )
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
@@ -301,7 +310,27 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Wave 29: Quality-Gate ausfuehren (exit 0/1/2).",
     )
+    parser.add_argument(
+        "--init-suppression-list",
+        action="store_true",
+        help=(
+            "Wave 30: Erstellt data/suppression_list.json (leer/strukturkonform) "
+            "wenn nicht vorhanden. KEIN PII. Ueberschreibt NICHT."
+        ),
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help=(
+            "Wave 30: --gate laeuft strikt — Warnings werden zu Hard-Failures. "
+            "Nur fuer CI-/Cron-Einsatz."
+        ),
+    )
     args = parser.parse_args(argv)
+
+    # Wave 30: --init-suppression-list (VOR DB-Check; hat nichts mit DB zu tun)
+    if args.init_suppression_list:
+        return _init_suppression_list()
 
     if not args.db.exists():
         print(f"FEHLER: DB fehlt: {args.db}", file=sys.stderr)
@@ -315,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if not args.no_stdout:
-        print(f"Wave 28 HNI Read-Only Quality Scout:")
+        print(f"Wave 30 HNI Read-Only Quality Scout:")
         print(f"  DB (read-only):                 {summary['db_path']}")
         print(f"  Total (buyer_leads):            {summary['n_total']}")
         print(f"  Tables:                         {', '.join(summary['tables'])}")
@@ -342,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Wave 29: --gate Mode (Quality Gate)
     if args.gate:
-        gate_result = run_hni_quality_gate(summary)
+        gate_result = run_hni_quality_gate(summary, strict=args.strict)
         gate_path = args.out.parent / "hni_quality_gate.json"
         gate_path.write_text(
             json.dumps(
@@ -358,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
                         "supp_list_exists": summary["supp_list_exists"],
                     },
                     "gate": gate_result,
+                    "strict_mode": args.strict,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -366,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if not args.no_stdout:
             print()
-            print("Wave 29 HNI Quality Gate:")
+            print(f"Wave 30 HNI Quality Gate{' (STRICT)' if args.strict else ''}:")
             print(f"  Passed:        {gate_result['passed']}")
             print(f"  Exit-Code:     {gate_result['exit_code']}")
             print(f"  Checks run:    {gate_result['checks_run']}")
@@ -388,6 +418,46 @@ def main(argv: list[str] | None = None) -> int:
 
 
 # ------------------------------------------------------------------
+# Wave 30: --init-suppression-list
+# ------------------------------------------------------------------
+DEFAULT_SUPP_LIST = HNI_ROOT / "data" / "suppression_list.json"
+
+# Strukturkonsistentes leeres Template. KEIN PII.
+_EMPTY_SUPP_LIST: dict[str, Any] = {
+    "_schema": "https://example.invalid/schemas/suppression_list_v1.json",
+    "_version": 1,
+    "last_updated": None,
+    "entries": [],
+}
+
+
+def _init_suppression_list() -> int:
+    """Erstellt data/suppression_list.json wenn nicht vorhanden.
+
+    - KEIN PII
+    - KEIN Ueberschreiben vorhandener Dateien
+    - Strukturkonsistent (empty entries list, schema version)
+    - gitignored (data/) — keine Versionskontrolle
+    """
+    DEFAULT_SUPP_LIST.parent.mkdir(parents=True, exist_ok=True)
+    if DEFAULT_SUPP_LIST.exists():
+        print(
+            f"IDEMPOTENT: suppression_list.json existiert bereits: "
+            f"{DEFAULT_SUPP_LIST} (nicht ueberschrieben)",
+            file=sys.stderr,
+        )
+        return 0
+    DEFAULT_SUPP_LIST.write_text(
+        json.dumps(_EMPTY_SUPP_LIST, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    print(f"Wave 30 Suppression-Liste initialisiert: {DEFAULT_SUPP_LIST}")
+    print(f"  entries: 0 (leer, KEIN PII)")
+    print(f"  gitignored via data/")
+    return 0
+
+
+# ------------------------------------------------------------------
 # Wave 29: Quality Gate
 # ------------------------------------------------------------------
 #: Minimale Anzahl export-ready Leads (warning, kein hard_fail — Datenlage).
@@ -403,11 +473,16 @@ MAX_MISSING_DATA_SOURCE_WARNING: int = 0  # Alle 95 Leads hatten 2026-06-23 kein
 SUPPRESSION_LIST_REQUIRED: bool = True
 
 
-def run_hni_quality_gate(summary: dict[str, Any]) -> dict[str, Any]:
-    """Prueft HNI-Quality-Regeln (Wave 29).
+def run_hni_quality_gate(
+    summary: dict[str, Any],
+    *,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Prueft HNI-Quality-Regeln (Wave 29 + Wave 30).
 
     Args:
         summary: scout_hni_quality-Output.
+        strict: Wenn True (Wave 30), werden Warnings zu Hard-Failures.
 
     Returns:
         dict mit:
@@ -480,8 +555,27 @@ def run_hni_quality_gate(summary: dict[str, Any]) -> dict[str, Any]:
             "als Template anlegen."
         )
 
-    # 7. Kein hard_fail fuer n_insolvenz_flag (Scout, nicht Pre-Commit)
+    # 7. Wave 30: Suppression-List malformed (Struktur-Surprise) → hard_fail
+    # wenn `supp_list_malformed` als Marker im summary steht (gesetzt durch
+    # main / scout wenn load fehlschlaegt). Default: nicht im summary.
+    checks_run += 1
+    if summary.get("supp_list_malformed"):
+        hard_failures.append(
+            {
+                "rule": "supp_list_malformed",
+                "error": summary.get("supp_list_malformed"),
+                "expected": "valid list OR dict with 'entries' key",
+            }
+        )
+
+    # 8. Kein hard_fail fuer n_insolvenz_flag (Scout, nicht Pre-Commit)
     # Info-Output: Insolvenz-Flag ist ein guter Indikator, kein Gate-Block
+
+    # Wave 30: strict mode — warnings werden zu hard_failures
+    if strict:
+        for w in warnings:
+            hard_failures.append({"rule": "warning_in_strict", "warning": w})
+        warnings = []  # In strict mode: alle warnings sind jetzt failures
 
     passed = not hard_failures
     exit_code = 0 if passed else 1
@@ -495,6 +589,7 @@ def run_hni_quality_gate(summary: dict[str, Any]) -> dict[str, Any]:
         "hard_failures": hard_failures,
         "warnings": warnings,
         "checks_run": checks_run,
+        "strict_mode": strict,
     }
 
 

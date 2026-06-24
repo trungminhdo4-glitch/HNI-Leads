@@ -19,6 +19,7 @@ from pathlib import Path
 HNI_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HNI_ROOT / "scripts"))
 
+import hni_readonly_scout  # noqa: E402  full module access for monkeypatch
 from hni_readonly_scout import (  # noqa: E402
     _open_readonly,
     run_hni_quality_gate,
@@ -279,3 +280,120 @@ def test_gate_real_hni_db_wave_28_state() -> None:
     assert len(g["warnings"]) >= 3  # mind. 3 warnings aus Wave-28-Datenlage
     # Suppression-List muss als warning erscheinen (Owner-Aktion)
     assert any("suppression_list.json FEHLT" in w for w in g["warnings"])
+
+
+# ------------------------------------------------------------------
+# Wave 30: --init-suppression-list + malformed + strict
+# ------------------------------------------------------------------
+def test_init_suppression_list_creates_file(tmp_path, monkeypatch) -> None:
+    """Init erstellt leere/structurkonforme Datei ohne PII."""
+    from pathlib import Path
+    import json
+    import tempfile
+    import subprocess
+    import sys
+
+    # Daten-Subdir in tmp_path statt HNI_ROOT/data
+    fake_data = tmp_path / "data"
+    fake_data.mkdir(parents=True, exist_ok=True)
+
+    # Patch HNI_ROOT in hni_readonly_scout Modul
+    import hni_readonly_scout
+
+    monkeypatch.setattr(hni_readonly_scout, "HNI_ROOT", tmp_path)
+    monkeypatch.setattr(
+        hni_readonly_scout, "DEFAULT_SUPP_LIST", fake_data / "suppression_list.json"
+    )
+
+    rc = hni_readonly_scout._init_suppression_list()
+    assert rc == 0
+    target = fake_data / "suppression_list.json"
+    assert target.exists()
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert data["entries"] == []
+    assert "last_updated" in data
+    # No PII keywords in file
+    raw = target.read_text(encoding="utf-8").lower()
+    for pii in ("email", "telefon", "name", "address"):
+        assert pii not in raw or pii in ("_schema",)  # erlaubt nur in schema key
+
+
+def test_init_suppression_list_does_not_overwrite(tmp_path, monkeypatch) -> None:
+    """Init ueberschreibt vorhandene Datei NICHT."""
+    import hni_readonly_scout
+
+    fake_data = tmp_path / "data"
+    fake_data.mkdir(parents=True, exist_ok=True)
+    target = fake_data / "suppression_list.json"
+    target.write_text("ALREADY_EXISTS", encoding="utf-8")
+    monkeypatch.setattr(hni_readonly_scout, "HNI_ROOT", tmp_path)
+    monkeypatch.setattr(hni_readonly_scout, "DEFAULT_SUPP_LIST", target)
+
+    rc = hni_readonly_scout._init_suppression_list()
+    assert rc == 0
+    assert target.read_text(encoding="utf-8") == "ALREADY_EXISTS"
+
+
+def test_gate_malformed_suppression_hard_fail() -> None:
+    """Malformed suppression_list.json → hard_fail in Gate."""
+    summary = {
+        "db_path": "/tmp/x.db",
+        "n_total": 50,
+        "tables": ["buyer_leads"],
+        "n_export_ready": 10,
+        "n_missing_data_source": 0,
+        "n_natural_person": 0,
+        "n_insolvenz_flag": 0,
+        "supp_list_exists": True,
+        "supp_list_malformed": "unerwartete Struktur: int (erwartet list oder dict)",
+    }
+    g = hni_readonly_scout.run_hni_quality_gate(summary)
+    assert g["passed"] is False
+    assert any(f.get("rule") == "supp_list_malformed" for f in g["hard_failures"])
+
+
+def test_gate_strict_mode_promotes_warnings_to_failures() -> None:
+    """--strict: warnings werden zu hard_failures."""
+    summary = {
+        "db_path": "/tmp/x.db",
+        "n_total": 50,
+        "tables": ["buyer_leads"],
+        "n_export_ready": 0,  # warning
+        "n_missing_data_source": 50,  # warning
+        "n_natural_person": 5,  # warning
+        "n_insolvenz_flag": 0,
+        "supp_list_exists": False,  # warning
+    }
+    # non-strict: passed, 4 warnings
+    g_soft = hni_readonly_scout.run_hni_quality_gate(summary, strict=False)
+    assert g_soft["passed"] is True
+    assert len(g_soft["warnings"]) >= 3
+    assert len(g_soft["hard_failures"]) == 0
+
+    # strict: not passed, 4 hard_failures
+    g_strict = hni_readonly_scout.run_hni_quality_gate(summary, strict=True)
+    assert g_strict["passed"] is False
+    assert g_strict["strict_mode"] is True
+    assert len(g_strict["warnings"]) == 0
+    assert len(g_strict["hard_failures"]) >= 3
+    assert g_strict["exit_code"] == 1
+    assert any(f.get("rule") == "warning_in_strict" for f in g_strict["hard_failures"])
+
+
+def test_gate_with_empty_suppression_list_soft_passes() -> None:
+    """Leere aber existente suppression_list.json → soft pass."""
+    summary = {
+        "db_path": "/tmp/x.db",
+        "n_total": 50,
+        "tables": ["buyer_leads"],
+        "n_export_ready": 10,
+        "n_missing_data_source": 0,
+        "n_natural_person": 0,
+        "n_insolvenz_flag": 0,
+        "supp_list_exists": True,
+        "supp_list_size": 0,
+    }
+    g = hni_readonly_scout.run_hni_quality_gate(summary)
+    assert g["passed"] is True
+    # KEIN warning ueber fehlende suppression_list mehr
+    assert not any("suppression_list.json FEHLT" in w for w in g["warnings"])
