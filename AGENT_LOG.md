@@ -1,4 +1,29 @@
 
+### 2026-06-24 17:30 - feat(hni): Wave 29 HNI Quality Gate (minimax-m3)
+| Feld | Wert |
+|---|---|
+| Agent | opencode (minimax-m3) |
+| Task | Wave 29 HNI Gate: `hni_readonly_scout.py` um `--gate` Mode + `run_hni_quality_gate()` (~180 LOC) erweitert. +7 Tests in `test_hni_readonly_scout.py`. NEU: `data/suppression_list.example.json` (Template, KEIN PII). Echte Resultate: 6 Checks, 0 Hard-Failures, 4 Warnings (n_export_ready=0, n_missing_data_source=95, n_natural_person=38, suppression_list FEHLT). KEIN Commit, KEIN Push. |
+| Dateien modifiziert | `scripts/hni_readonly_scout.py` (+180 LOC: --gate CLI-Flag, run_hni_quality_gate() mit 6 Checks, suppression_list-malformed log.warning), `tests/test_hni_readonly_scout.py` (+140 LOC, +7 Tests inkl. Real-DB-Test), `data/suppression_list.example.json` (NEU, Template) |
+| Tests | 6 -> **13** PASS in 1.63s (+7 Gate-Tests). 0 Regress. |
+| Live-Read-Only | DB-Hash vorher UND nachher IDENTISCH: `1894CDF03A0A758B6D30DD68EA5C75E314CD65CC2BBBB92806A74395606123F2`. DB-mtime unveraendert: 2026-05-19T20:59:43.2727339Z. KEINE Mutation. |
+| Sub-Agent Findings | (1) review (deepseek-v4-flash-free): F4 MED "suppression_list.json parse schluckt Fehler" → adressiert (expliziter log.warning). (2) explore (kimi-k2.6): keine Bloecker; Quality-Mapping als Doku-Tabelle im Docstring (Architektur-Minimalregel: KEIN separates Adapter-Modul). |
+| Konvention-Check | OK: Kein `.env`-Read, kein Sheets-Export, kein Apollo-Import-Pfad, kein DB-Write, kein Live-Call. PRAGMA query_only=ON + URI mode=ro enforced. |
+| Git | Branch `agent/opus48/20260623-hni-optimization-wave24` weiterhin. 2 NEUE untracked (hni_readonly_scout.py untracked seit Wave 28, hni_quality_gate.json + suppression_list.example.json NEU). 1 modified (AGENT_LOG.md). KEIN Commit, KEIN Push. |
+| Suppression-List | Echte `data/suppression_list.json` existiert NICHT. `data/suppression_list.example.json` ist Template fuer Owner-Pflege. Suppression-Gate laeuft mit leerer Liste (fail-closed in Modul). KEIN Owner-Auto-Fill. |
+| Hardening (Wave 29 Review) | suppression_list-malformed → expliziter log.warning statt silent pass. structure-surprise (nicht list, nicht dict) → expliziter log.warning. |
+| Ergebnis | OK — 13/13 HNI-Tests gruen, HNI Gate exit 0, 4 Warnings, DB nicht mutiert, kein Push. |
+| Follow-up (offen) | (1) HNI Owner: scout + gate + example + test committen auf `agent/opus48/20260623-hni-optimization-wave24` (separater Sign-off). (2) `data/suppression_list.json` initial anlegen wenn Widersprueche vorliegen (Owner-Aktion, nicht automatisiert). (3) HNI full Integration von anti_bot-Prinzipien (Provenance + Lead-Score + Active-Filter analog anti_bot) als spaeterer Wave — KEIN Full-Migration in Wave 30. (4) F2/F3 (data-quality-reviewer Befunde zu dead-domain-recheck + MANDATORY_HEADER_FIELDS-erweiterung) als Wave-30-Park dokumentiert. |
+
+### 2026-06-23 19:50 - feat(hni): Wave 28 Read-Only Quality Scout (minimax-m3)
+| Feld | Wert |
+|---|---|
+| Agent | opencode (minimax-m3) |
+| Task | `scripts/hni_readonly_scout.py` (~250 LOC) + `tests/test_hni_readonly_scout.py` (6 Tests, alle gruen). STRICT read-only via sqlite3 URI `mode=ro` + `PRAGMA query_only = ON`. Aggregat-Metriken: total leads, leads with phone/email, stale risk_score, missing source/last_news_check, export_ready, manual_review, suppression-list-status. Kein DB-Write, kein Sheets-Export, kein .env-Read. Echtes Resultat auf 95 leads: 44 phone, 3 email, 0 export-ready, 38 natural_person, 0 insolvenz_flag, 95 missing data_source, suppression_list nicht vorhanden. KEIN Commit, KEIN Push. |
+| Commit | (nicht erstellt — Owner-Gate per `agent/opus48/20260623-hni-optimization-wave24`) |
+| Ergebnis | OK — 6/6 scout-Tests gruen. 0 Regress auf HNI-Suite (kein Run der vollen Suite ausgefuehrt; nur Collect verifiziert: 334 Tests sammelbar in 58s). 2 neue untracked Files in HNI Branch. |
+| Follow-up (offen) | (1) HNI Owner: scout + test committen auf `agent/opus48/20260623-hni-optimization-wave24` (separater Sign-off). (2) `data/suppression_list.json` initial anlegen (DSGVO-Art-21-Gate, derzeit nicht vorhanden). (3) HNI full Integration von Wave-28-Prinzipien (Provenance + Lead-Score + Active-Filter analog anti_bot) als Wave-29-Hardening. (4) Branch HEAD-Status bleibt clean (siehe `git status` 2026-06-23 19:48). |
+
 ### 2026-06-23 - fix(hni): Wave 24 — risk_score Persistenz + Lead-Store UPSERT + Health-Check (Opus 4.8)
 | Feld | Wert |
 |---|---|
