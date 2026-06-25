@@ -1,4 +1,19 @@
 
+### 2026-06-25 08:45 - feat(hni): Wave 31 — Safe Export + Data Quality Backfill (minimax-m3)
+| Feld | Wert |
+|---|---|
+| Agent | opencode (minimax-m3) |
+| Task | Wave 31 (HNI): P1 Safe-Export, P2 data_source Backfill, P3 Suppression-Init, P11 Doku. 1) NEU `scripts/hni_safe_export.py` (~430 LOC, 12 Tests): read-only DB + Summary-JSON (immer) + optional ID-only CSV via `--write-ids-csv`; ID-Felder ohne name/email/phone/ansprechpartner; `--strict` Mode; Path-Sandbox in `scripts/artifacts/`. 2) NEU `scripts/hni_data_source_backfill.py` (~440 LOC, 10 Tests): `--dry-run` (default, keine Mutation) + `--db-copy <path> --execute-copy`; 6-stufige Source-Inference (apollo/handelsregister/etc); unresolved bei nicht-ableitbar; safety-guards (target != DEFAULT_DB, src != target). 3) Suppression-Liste via `hni_readonly_scout.py --init-suppression-list` initialisiert (leer, kein PII, gitignored). 4) `test_hni_readonly_scout.py` aktualisiert (supp_list_exists-Beruecksichtigung). |
+| Dateien modifiziert | `scripts/hni_safe_export.py` NEU (~430 LOC), `scripts/hni_data_source_backfill.py` NEU (~440 LOC), `tests/test_hni_safe_export.py` NEU (~280 LOC, 12 Tests), `tests/test_hni_data_source_backfill.py` NEU (~310 LOC, 10 Tests), `tests/test_hni_readonly_scout.py` (supp_list_exists-Update), `data/suppression_list.json` NEU (leer, kein PII, gitignored) |
+| Tests | 34 → **56** PASS (+22: 12 safe_export + 10 backfill). 0 Regress. |
+| Live-Read-Only | DB-Hash vorher UND nachher IDENTISCH: `1894CDF03A0A758B6D30DD68EA5C75E314CD65CC2BBBB92806A74395606123F2`. KEINE Mutation auf Original-DB. data_source-backfill copy-run: 95/95 inferred (57 handelsregister, 38 quelle_url_generic, 0 unresolved), mean_quality 30.7 → 55.7. |
+| Sub-Agent Findings | Self-verified (kein expliziter Subagent-Run in Wave 31). Architektur-Minimalregel befolgt: 2 neue kleine Module (safe_export, backfill), KEINE neuen Abstraktionen. |
+| Konvention-Check | OK: Kein `.env`-Read, kein Sheets-Export, kein Apollo-Import-Pfad, kein DB-Write auf Original, kein Live-Call. PRAGMA query_only=ON + URI mode=ro enforced. `data/suppression_list.json` ist gitignored. |
+| Git | Branch `agent/opus48/20260623-hni-optimization-wave24`. Commit `feat(hni): add safe export and data quality workflow` (`133c441`, +1829 -4). KEIN Push. |
+| Suppression-List | Echte `data/suppression_list.json` existiert jetzt (0 entries, kein PII, gitignored). Gate-warning reduziert von 4 auf 3. `data/suppression_list.example.json` bleibt als Template fuer Owner. |
+| Ergebnis | OK — 56/56 HNI-Tests gruen, 2 neue Module deployed, DB nicht mutiert, kein Push. |
+| Follow-up (offen) | (1) Owner-Push: HNI Branch (PRIVATE-Verify per GitHub-Web-UI). (2) Apollo-Import-Pipeline aktivieren via `scripts/import_apollo_leads.py --execute` (Owner-Gate). (3) HNI full Integration der anti_bot-Provenance + Lead-Score-Logik. (4) Source-Registry fuer HNI-Inputs (Apollo-Import nutzt bereits Registry). |
+
 ### 2026-06-24 17:30 - feat(hni): Wave 29 HNI Quality Gate (minimax-m3)
 | Feld | Wert |
 |---|---|
