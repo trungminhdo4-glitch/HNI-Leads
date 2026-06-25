@@ -268,18 +268,24 @@ def test_gate_hard_fail_db_path_missing() -> None:
 
 
 def test_gate_real_hni_db_wave_28_state() -> None:
-    """Gate gegen echte HNI-DB (Stand 2026-06-23): passed, 4 warnings."""
+    """Gate gegen echte HNI-DB (Stand 2026-06-23): passed, 3-4 warnings.
+
+    Wave 31: Suppression-List existiert jetzt (init via --init-suppression-list),
+    also nur 3 warnings: n_export_ready, n_missing_data_source, n_natural_person.
+    """
     db_path = HNI_ROOT / "buyer_leads.db"
     if not db_path.exists():
         return  # Skip wenn DB fehlt (CI-Edge-Case)
     s = scout_hni_quality(db_path, output_path=None)
     g = run_hni_quality_gate(s)
-    # Erwartung: passed=True, aber warnings fuer n_export_ready, data_source, natural_person, suppression_list
+    # Erwartung: passed=True
     assert g["passed"] is True
     assert g["exit_code"] == 0
     assert len(g["warnings"]) >= 3  # mind. 3 warnings aus Wave-28-Datenlage
-    # Suppression-List muss als warning erscheinen (Owner-Aktion)
-    assert any("suppression_list.json FEHLT" in w for w in g["warnings"])
+    # Wave 31: Suppression-List existiert, also suppression_list-FEHLT-Warning
+    # darf NICHT mehr da sein
+    if s.get("supp_list_exists"):
+        assert not any("suppression_list.json FEHLT" in w for w in g["warnings"])
 
 
 # ------------------------------------------------------------------
