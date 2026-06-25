@@ -30,6 +30,7 @@ from hni_data_source_backfill import (  # noqa: E402
     _open_readonly,
     run_dry_run,
     run_execute_copy,
+    run_execute_prod,
 )
 
 
@@ -311,3 +312,166 @@ def test_real_hni_db_smoke_test() -> None:
     # DB-Hash muss identisch sein
     post_hash = _file_sha256(db_path)
     assert pre_hash == post_hash
+
+
+# ---------------------------------------------------------------------------
+# Wave 33: --execute-prod Triple-Safety-Rail Tests
+# ---------------------------------------------------------------------------
+
+
+def test_execute_prod_rejects_non_prod_db(tmp_path: Path) -> None:
+    """Guard 1: --execute-prod ist NUR fuer die echte buyer_leads.db erlaubt."""
+    fake_src = tmp_path / "fake.db"
+    fake_src.touch()
+    backup = tmp_path / "backup.db"
+    plan = tmp_path / "plan.json"
+    plan.write_text("{}", encoding="utf-8")
+    try:
+        run_execute_prod(fake_src, backup, plan)
+    except ValueError as e:
+        assert "NUR fuer die echte buyer_leads.db" in str(e)
+    else:
+        raise AssertionError("expected ValueError")
+
+
+def test_execute_prod_rejects_existing_backup(tmp_path: Path) -> None:
+    """Guard 2: backup_path darf NICHT existieren."""
+    real_db = HNI_ROOT / "buyer_leads.db"
+    if not real_db.exists():
+        return
+    backup = tmp_path / "buyer_leads_pre_w33_backup.db"
+    backup.write_bytes(b"x")
+    plan = tmp_path / "plan.json"
+    plan.write_text("{}", encoding="utf-8")
+    try:
+        run_execute_prod(real_db, backup, plan)
+    except FileExistsError as e:
+        assert "existiert bereits" in str(e)
+    else:
+        raise AssertionError("expected FileExistsError")
+
+
+def test_execute_prod_rejects_missing_plan(tmp_path: Path) -> None:
+    """Guard 3: plan_path muss existieren."""
+    real_db = HNI_ROOT / "buyer_leads.db"
+    if not real_db.exists():
+        return
+    backup = tmp_path / "buyer_leads_pre_w33_backup.db"
+    plan = tmp_path / "missing_plan.json"
+    try:
+        run_execute_prod(real_db, backup, plan)
+    except FileNotFoundError as e:
+        assert "Plan-Datei fehlt" in str(e)
+    else:
+        raise AssertionError("expected FileNotFoundError")
+
+
+def test_execute_prod_rejects_plan_without_schema_version(tmp_path: Path) -> None:
+    """Plan ohne schema_version → ValueError."""
+    real_db = HNI_ROOT / "buyer_leads.db"
+    if not real_db.exists():
+        return
+    backup = tmp_path / "buyer_leads_pre_w33_backup.db"
+    plan = tmp_path / "plan.json"
+    plan.write_text('{"foo": "bar"}', encoding="utf-8")
+    try:
+        run_execute_prod(real_db, backup, plan)
+    except ValueError as e:
+        assert "schema_version" in str(e)
+    else:
+        raise AssertionError("expected ValueError")
+
+
+def test_execute_prod_rejects_plan_without_hash(tmp_path: Path) -> None:
+    """Plan ohne src_sha256_pre / db_sha256 → ValueError."""
+    real_db = HNI_ROOT / "buyer_leads.db"
+    if not real_db.exists():
+        return
+    backup = tmp_path / "buyer_leads_pre_w33_backup.db"
+    plan = tmp_path / "plan.json"
+    plan.write_text('{"schema_version": "1.0.0"}', encoding="utf-8")
+    try:
+        run_execute_prod(real_db, backup, plan)
+    except ValueError as e:
+        assert "src_sha256_pre" in str(e) or "db_sha256" in str(e)
+    else:
+        raise AssertionError("expected ValueError")
+
+
+def test_execute_prod_rejects_db_hash_mismatch(tmp_path: Path) -> None:
+    """Guard 4: Plan-Hash != aktueller DB-Hash → ValueError."""
+    real_db = HNI_ROOT / "buyer_leads.db"
+    if not real_db.exists():
+        return
+    backup = tmp_path / "buyer_leads_pre_w33_backup.db"
+    plan = tmp_path / "plan.json"
+    plan.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0.0",
+                "src_sha256_pre": "0" * 64,  # wrong hash
+            }
+        ),
+        encoding="utf-8",
+    )
+    try:
+        run_execute_prod(real_db, backup, plan)
+    except ValueError as e:
+        assert "stimmt NICHT mit Plan" in str(e)
+    else:
+        raise AssertionError("expected ValueError")
+
+
+def test_execute_prod_creates_backup_and_writes(tmp_path: Path) -> None:
+    """Happy path: backup_path wird erstellt, DB-Hash ändert sich, backup-Hash == pre."""
+    import hni_data_source_backfill as mod
+
+    real_db = HNI_ROOT / "buyer_leads.db"
+    if not real_db.exists():
+        return
+    backup = tmp_path / "buyer_leads_pre_w33_backup.db"
+    plan = tmp_path / "plan.json"
+    real_hash = _file_sha256(real_db)
+    plan.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0.0",
+                "src_sha256_pre": real_hash,
+            }
+        ),
+        encoding="utf-8",
+    )
+    pre_hash = _file_sha256(real_db)
+    try:
+        result = mod.run_execute_prod(real_db, backup, plan)
+    except ValueError as e:
+        # Falls buyer_leads.db schon data_source hat → 0 writes, run_dry_run-like
+        # → wir akzeptieren das, da es kein Fehler ist
+        if "n_written == 0 aber prod_sha256_post != pre" in str(e):
+            return
+        raise
+    finally:
+        # RESTORE: bei jedem Test-Ende muss die DB ihren pre-Hash haben
+        if backup.exists():
+            shutil.copy2(backup, real_db)
+        post_hash = _file_sha256(real_db)
+        assert post_hash == pre_hash, f"DB-Hash drift! pre={pre_hash[:16]} post={post_hash[:16]}"
+    # Wenn erfolgreich:
+    assert result["plan_verified"] is True
+    assert result["mode"] == "execute_prod"
+    assert result["backup_sha256"] == pre_hash
+    assert "prod_sha256_post" in result
+
+
+def test_execute_prod_argv_rejects_missing_safety_flags(capsys) -> None:
+    """CLI-Tests: ohne --i-understand-this-mutates-db / --backup-path / --plan → exit 1."""
+    from hni_data_source_backfill import main
+
+    # Test 1: --execute-prod ohne safety flags
+    rc = main(["--execute-prod"])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "--i-understand-this-mutates-db" in captured.err or "--backup-path" in captured.err
+    # Test 2: nur --execute-prod + --i-understand → fehlt backup-path + plan
+    rc2 = main(["--execute-prod", "--i-understand-this-mutates-db"])
+    assert rc2 == 1

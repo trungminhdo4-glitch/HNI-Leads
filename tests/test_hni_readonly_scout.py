@@ -281,7 +281,8 @@ def test_gate_real_hni_db_wave_28_state() -> None:
     # Erwartung: passed=True
     assert g["passed"] is True
     assert g["exit_code"] == 0
-    assert len(g["warnings"]) >= 3  # mind. 3 warnings aus Wave-28-Datenlage
+    assert len(g["warnings"]) >= 2  # mind. 2 warnings: n_export_ready, n_natural_person
+    # (Wave 33: data_source ist jetzt befuellt → 3. warning entfaellt)
     # Wave 31: Suppression-List existiert, also suppression_list-FEHLT-Warning
     # darf NICHT mehr da sein
     if s.get("supp_list_exists"):

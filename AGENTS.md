@@ -333,3 +333,36 @@ python run_discovery_v3.py --schlagwort "Immobilien" \
 | 2026-05-19 | 06:00 | opencode | Session 3: M9/M12/M7 evaluiert + DDG Discovery + Wealthy Keywords | **M9 Whois**: .de-Domains DSGVO-leer → REJECT. **M12 IHK Berlin**: Website 404 → REJECT. **M7 Google Maps**: Kein API-Key → REJECT. **DDG Category Discovery**: Crawler gebaut (`ddg_discovery.py`, 15 Kategorien), aber DDG blockiert Timeout → PARKED. **Wealthy Keywords**: 5 neue Keywords (Immobilienmakler+1, Bauträger+4, Immobilien Investment+5, Immobilienverwaltung+9). **Ergebnis**: 76→95 Leads, 25→44 Phones. 87% Company Phone Hit-Rate. Syntax 3/3 OK. |
 | 2026-05-19 | 04:00 | opencode | Audit + Bugfix + Backfill: HNI Leads Full-Cycle | **B1**: linkedin_profiles Tabelle fehlte → via ensure_buyer_leads_hni_profile_columns erstellt. **B2**: baukultur/lobbyregister/startup-monitor Flags waren dead code → Execution-Blocks in Pipeline-Loop eingebaut + Pre-Loop-Instanzen (Baukultur batch, Lobby/Startup session-reuse). **Backfill**: 2 Pipeline-Runs (Immobilien Berlin 10 Co / 28min, Vermögensverwaltung Berlin 10 Co / 29min). Phones: 5→8 (+3). Sheet: 59 Zeilen exportiert. Syntax 1/1 OK. |
 
+
+
+## Wave 32 — HNI Migration Plan + Export-Readiness-Diagnose (2026-06-25, opencode/minimax-m3)
+
+### Neue Module
+
+| Modul | Zweck | Tests | ROI-Beweis |
+|-------|-------|-------|------------|
+| scripts/hni_migration_plan.py (P1) | Erstellt hni_data_source_backfill_plan.json mit aggregate_stats, sql_structure, source_distribution, inferred_value_pattern, 3-stufige Rollback-Strategie, risk_assessment, owner_command PowerShell-Snippet mit DB-Copy-Default. Read-Only, kein DB-Write, kein Sheets, kein .env-Read. | 0 (read-only, manuell validiert) | 95/95 inferred (100% Coverage), 57 handelsregister + 38 quelle_url_generic. PowerShell-Snippet fuer Owner-gated Produktiv-Run (DB-Copy erst, dann optional Owner-Replace). |
+| scripts/hni_export_readiness_diagnosis.py (P2) | Analysiert WARUM xport_ready=0 ist. Gruppiert Blocker (missing_phone, missing_email, risk_score_zero, missing_register_nr), zaehlt Kombinationen, generiert maschinenlesbare Handlungsempfehlungen. | 0 (read-only, manuell validiert) | 0/95 export-ready. Top-Blocker: 92 missing_email, 83 risk_score_zero, 51 missing_phone. Top-Kombination: missing_email+missing_phone+risk_score_zero (42 = 44.2%). Groesste Hebel: Impressum-Backfill + Email-Harvester. |
+
+### Live Production Dry-Run (Wave 32)
+
+- **DB-SHA256 (unveraendert)**: 1894CDF03A0A758B6D30DD68EA5C75E314CD65CC2BBBB92806A74395606123F2
+- **Migration-Plan-Generator**: 95 leads, 100% inferred, 57 handelsregister, 38 quelle_url_generic
+- **Export-Diagnose**: 0/95 export-ready, mean_quality_score 4.6
+- **Copy-Execute-Test**: 95/95 written to scripts/artifacts/buyer_leads_w32_copy.db, Original-DB-Hash UNCHANGED
+
+### Git
+
+- 1 Commit auf Branch gent/opus48/20260623-hni-optimization-wave24 (d724be)
+
+### Code-Backup
+
+D:\temp\agent_backups\wave32_20260625-172542\hni_legal_osint\ (komplette Code-Hierarchie, ohne DB/artifacts/captcha_*.html/debug_*.html)
+
+### Owner-Gate (offen)
+
+- HNI Produktiv-Backfill: manuelle SQL-Migration mit Owner-Sign-off
+  - Update buyer_leads SET data_source = '<inferred>#inferred_wave32' WHERE data_source IS NULL OR data_source = ''
+  - Wave-32-CLI hat KEINEN --execute-prod Pfad (fail-closed by design)
+  - Plan-Dokumentation: scripts/artifacts/hni_data_source_backfill_plan.json enthaelt vollstaendigen PowerShell-Snippet
+

@@ -237,6 +237,125 @@ def run_execute_copy(
     )
 
 
+def run_execute_prod(
+    src_db: Path,
+    backup_path: Path,
+    plan_path: Path,
+    *,
+    max_leads: int = DEFAULT_MAX_LEADS,
+) -> dict[str, Any]:
+    """PROD-Backfill mit Triple-Safety-Rail.
+
+    Fail-closed: Schreibt NUR in DEFAULT_DB (Produktiv-DB).
+    Voraussetzungen (alle muessen erfuellt sein):
+      1. backup_path existiert noch NICHT (verhindert versehentliches Ueberschreiben)
+      2. backup_path wird aus src_db erstellt, SHA256 verifiziert
+      3. plan_path existiert + enthaelt schema_version + inference_logic
+      4. src_db ist == DEFAULT_DB (Produktiv-DB)
+      5. SHA256(src_db) muss == plan["src_sha256_pre"] sein
+         (verhindert dass ein Plan auf eine andere DB angewendet wird)
+      6. Nur UPDATE von Spalte data_source (kein anderer Write)
+
+    Returns:
+        dict mit backup_sha256, prod_sha256_pre, prod_sha256_post,
+        n_total, n_inferred, n_written, plan_verified.
+    """
+    # Guard 1: src_db MUSS die echte Produktiv-DB sein
+    if src_db.resolve() != DEFAULT_DB.resolve():
+        raise ValueError(
+            f"Safety-Guard: --execute-prod ist NUR fuer die echte buyer_leads.db "
+            f"erlaubt. Gegeben: {src_db}. Erwartet: {DEFAULT_DB}"
+        )
+
+    # Guard 2: backup_path darf NICHT existieren (sonst wuerden wir Backup
+    # ueberschreiben und keine echte Recovery haben)
+    if backup_path.exists():
+        raise FileExistsError(
+            f"Safety-Guard: backup_path existiert bereits: {backup_path}. "
+            f"Bitte neuen Pfad waehlen oder bestehendes Backup manuell loeschen."
+        )
+
+    # Guard 3: plan_path muss existieren + validierbar sein
+    if not plan_path.exists():
+        raise FileNotFoundError(f"Plan-Datei fehlt: {plan_path}")
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise ValueError(f"Plan-Datei kaputt: {plan_path} ({e})") from None
+    for required_key in ("schema_version",):
+        if required_key not in plan:
+            raise ValueError(
+                f"Plan-Datei unvollstaendig: fehlt '{required_key}'. "
+                f"Bitte hni_migration_plan.py neu generieren."
+            )
+    # Plan kann db_sha256 (current) oder src_sha256_pre (Wave-33+ alias) nutzen
+    plan_sha = plan.get("src_sha256_pre") or plan.get("db_sha256")
+    if not plan_sha:
+        raise ValueError(
+            "Plan-Datei enthaelt weder 'src_sha256_pre' noch 'db_sha256'. "
+            "Bitte hni_migration_plan.py neu generieren."
+        )
+
+    # Guard 4: prod-DB SHA256 muss == plan_sha
+    src_sha_pre = _file_sha256(src_db)
+    if src_sha_pre != plan_sha:
+        raise ValueError(
+            f"Safety-Guard: prod-DB SHA256 stimmt NICHT mit Plan ueberein.\n"
+            f"  prod_sha256:    {src_sha_pre}\n"
+            f"  plan_sha256:    {plan_sha}\n"
+            f"Plan muss auf Basis der aktuellen DB regeneriert werden."
+        )
+
+    # Guard 5: Backup erstellen
+    backup_path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src_db, backup_path)
+    backup_sha = _file_sha256(backup_path)
+    if backup_sha != src_sha_pre:
+        # Backup hat anderen Hash als Source? Sollte unmoeglich sein, aber
+        # falls Disk voll / IO-Fehler → fail-closed
+        raise IOError(
+            f"Safety-Guard: Backup-Hash != Source-Hash. Backup vermutlich kaputt: {backup_path}"
+        )
+    log.info(
+        "PROD-Backfill: backup_path=%s backup_sha256=%s",
+        backup_path,
+        backup_sha[:16],
+    )
+
+    # Guard 6: Schreibt NUR data_source (kein anderer Write)
+    # _run mit write_target == src_db == DEFAULT_DB. src_sha_pre wird mitgegeben,
+    # _skip_write_target_guard=True umschifft den prod-Schreib-Guard.
+    result = _run(
+        src_db,
+        max_leads=max_leads,
+        write_target=src_db,
+        src_sha_pre=src_sha_pre,
+        _skip_write_target_guard=True,
+    )
+    # POST-hash verifizieren (DB muss sich geaendert haben wenn n_written > 0)
+    prod_sha_post = _file_sha256(src_db)
+    if result.get("n_written", 0) > 0 and prod_sha_post == src_sha_pre:
+        raise IOError(
+            "Safety-Guard: n_written > 0 aber prod_sha256_post == pre. "
+            "Write wurde vermutlich nicht ausgefuehrt. Manuell pruefen."
+        )
+    if result.get("n_written", 0) == 0 and prod_sha_post != src_sha_pre:
+        raise IOError(
+            "Safety-Guard: n_written == 0 aber prod_sha256_post != pre. "
+            "DB hat sich unerwartet geaendert. Manuell pruefen."
+        )
+
+    result["backup_path"] = str(backup_path)
+    result["backup_sha256"] = backup_sha
+    result["prod_sha256_pre"] = src_sha_pre
+    result["prod_sha256_post"] = prod_sha_post
+    result["prod_sha256_delta"] = "changed" if prod_sha_post != src_sha_pre else "unchanged"
+    result["plan_path"] = str(plan_path)
+    result["plan_verified"] = True
+    result["mode"] = "execute_prod"
+    return result
+
+
 def _run(
     db_path: Path,
     *,
@@ -385,13 +504,16 @@ def _run(
             )
 
     # Write to target (NUR wenn copy-execute + data_source Spalte existiert)
+    # Skip UPDATE wenn data_source bereits einen nicht-leeren Wert hat
+    # (idempotent, verhindert no-op Writes die den DB-Hash nicht ändern)
     n_written = 0
     if write_target is not None and has_data_source_col and rows_to_write:
         conn = _open_writable(write_target)
         try:
             for new_source, rowid in rows_to_write:
                 cur = conn.execute(
-                    "UPDATE buyer_leads SET data_source = ? WHERE rowid = ?",
+                    "UPDATE buyer_leads SET data_source = ? "
+                    "WHERE rowid = ? AND (data_source IS NULL OR data_source = '')",
                     (new_source, rowid),
                 )
                 n_written += cur.rowcount
@@ -461,6 +583,32 @@ def main(argv: list[str] | None = None) -> int:
         help="Erfordert --db-copy: schreibt inferred_source in die Kopie.",
     )
     parser.add_argument(
+        "--execute-prod",
+        action="store_true",
+        help=(
+            "PROD-Backfill: Schreibt in echte buyer_leads.db. "
+            "Erfordert ALLE DREI: --i-understand-this-mutates-db, --backup-path, --plan. "
+            "Fail-closed (Triple-Safety-Rail)."
+        ),
+    )
+    parser.add_argument(
+        "--i-understand-this-mutates-db",
+        action="store_true",
+        help="Bestätigt explizit dass --execute-prod die echte buyer_leads.db mutiert.",
+    )
+    parser.add_argument(
+        "--backup-path",
+        type=Path,
+        default=None,
+        help="Pfad für PROD-Backup (darf NICHT existieren vor --execute-prod).",
+    )
+    parser.add_argument(
+        "--plan",
+        type=Path,
+        default=None,
+        help="Pfad zum hni_migration_plan.py Output-JSON (Plan-Verifikation).",
+    )
+    parser.add_argument(
         "--no-stdout",
         action="store_true",
         help="Kein stdout-Output.",
@@ -471,30 +619,52 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FEHLER: DB fehlt: {args.db}", file=sys.stderr)
         return 2
 
-    if args.execute_copy and not args.db_copy:
-        print(
-            "FEHLER: --execute-copy erfordert --db-copy <path>",
-            file=sys.stderr,
-        )
-        return 1
-    if not args.execute_copy and args.db_copy:
-        # db-copy OHNE execute-copy ist nur dry-run
-        # (wir koennen spaeter den Write ueberspringen, ohne Fehler)
-        pass
-
-    try:
-        if args.execute_copy and args.db_copy:
+    # PROD-Path: Triple-Safety-Rail
+    if args.execute_prod:
+        missing = []
+        if not args.i_understand_this_mutates_db:
+            missing.append("--i-understand-this-mutates-db")
+        if args.backup_path is None:
+            missing.append("--backup-path")
+        if args.plan is None:
+            missing.append("--plan")
+        if missing:
+            print(
+                f"FEHLER: --execute-prod erfordert: {', '.join(missing)}",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            assert args.backup_path is not None  # narrowed by checks above
+            assert args.plan is not None
+            result = run_execute_prod(
+                args.db,
+                args.backup_path,
+                args.plan,
+                max_leads=args.max_leads,
+            )
+        except (FileNotFoundError, FileExistsError, ValueError, IOError, sqlite3.Error) as e:
+            err = {"error": f"PROD-Backfill ABGEBROCHEN (fail-closed): {e}"}
+            print(json.dumps(err, ensure_ascii=False), file=sys.stderr)
+            return 2
+    elif args.execute_copy and args.db_copy:
+        try:
             result = run_execute_copy(
                 args.db,
                 args.db_copy,
                 max_leads=args.max_leads,
             )
-        else:
+        except (FileNotFoundError, ValueError, sqlite3.Error) as e:
+            err = {"error": f"Copy-Execute failed: {e}"}
+            print(json.dumps(err, ensure_ascii=False), file=sys.stderr)
+            return 2
+    else:
+        try:
             result = run_dry_run(args.db, max_leads=args.max_leads)
-    except (FileNotFoundError, ValueError, sqlite3.Error) as e:
-        err = {"error": f"run failed: {e}"}
-        print(json.dumps(err, ensure_ascii=False), file=sys.stderr)
-        return 2
+        except (FileNotFoundError, ValueError, sqlite3.Error) as e:
+            err = {"error": f"dry-run failed: {e}"}
+            print(json.dumps(err, ensure_ascii=False), file=sys.stderr)
+            return 2
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(

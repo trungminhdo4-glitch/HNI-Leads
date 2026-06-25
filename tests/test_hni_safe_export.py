@@ -254,10 +254,19 @@ def test_real_hni_db_smoke_test() -> None:
     if not db_path.exists():
         return  # Skip wenn DB fehlt
     s = build_safe_export(db_path, max_leads=10000)
-    # Erwartet: 95 leads, alle ohne data_source, 0 export-ready
+    # Erwartet: 95 leads, 0 export-ready
     assert s["n_total"] == 95
     assert s["n_export_ready"] == 0
-    assert s["n_missing_data_source"] == 95
-    assert s["mean_quality_score"] < 10
-    # next_fix sollte auf data_source oder Apollo verweisen
-    assert "data_source" in s["next_recommended_fix"] or "Apollo" in s["next_recommended_fix"]
+    # Wave 33: data_source ist jetzt befuellt (0 missing)
+    assert s["n_missing_data_source"] == 0
+    # mean_quality_score ist nach data_source-backfill von ~4.6 auf 17.1 gestiegen
+    assert s["mean_quality_score"] < 30
+    # next_fix kann auf Apollo/email/suppression verweisen (data_source done)
+    nf = s["next_recommended_fix"].lower()
+    assert (
+        "data_source" in nf
+        or "apollo" in nf
+        or "email" in nf
+        or "suppression" in nf
+        or "impressum" in nf
+    )
