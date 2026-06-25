@@ -189,9 +189,11 @@ def test_run_dry_run_does_not_mutate(tmp_path: Path) -> None:
     # 5: H4 risk (liquidity>0, news, no insolvenz)
     # 6: blocked (insolvenz)
     assert result["n_email_inferred"] == 2
-    assert result["n_risk_score_inferred"] == 4  # 3 H4 + 1 H5
+    # Wave 34: H4 (3) + H5 (1) + R2 (1, row 3 hat telefon) = 5
+    assert result["n_risk_score_inferred"] == 5
     assert result["n_risk_score_inferred_h4_liquidity"] == 3
     assert result["n_risk_score_inferred_h5_no_news"] == 1
+    assert result["n_risk_score_inferred_r2_phone_signal"] == 1
     assert result["n_risk_score_inferred_blocked_insolvenz"] == 1
 
 
@@ -211,8 +213,8 @@ def test_run_execute_copy_creates_columns_and_writes(tmp_path: Path) -> None:
     assert "email_inferred_marker" in cols
     assert "risk_score_inferred" in cols
     assert "risk_score_inferred_marker" in cols
-    # 2 email + 4 risk = 6 writes
-    assert result["n_written"] == 6
+    # 2 email + 5 risk (Wave 34: 3 H4 + 1 H5 + 1 R2) = 7 writes
+    assert result["n_written"] == 7
     # src darf nicht mutiert sein
     post_src_hash = _file_sha256(src)
     assert pre_src_hash == post_src_hash
