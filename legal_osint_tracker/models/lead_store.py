@@ -141,6 +141,12 @@ class SqliteLeadStore(LeadStore):
 
         Verwendet ON CONFLICT(register_nr) mit COALESCE fuer nicht-zerstoererische Updates.
         Existierende Werte bleiben erhalten, sofern das neue Profil dort nichts enthaelt.
+        Numerische Scores (liquidity/confidence/luxury/ba_intent/risk): 0.0 gilt als
+        "kein Signal" (vgl. ``merge_profiles`` max-Semantik und Apollo-Import mit
+        liquidity_score=0.0 = unscored) und wird per NULLIF nicht uebernommen —
+        analog zu ``run_discovery_v3.upsert_buyer_leads_v3`` (risk_score None-Erhalt)
+        und zu leeren JSON-Vertragsfeldern (None-Erhalt). Eine explizite Abwertung
+        auf exakt 0.0 ist daher nicht darstellbar und wird bewusst nicht uebernommen.
         """
         if not self._db_path.exists():
             raise FileNotFoundError(f"DB nicht gefunden: {self._db_path}")
@@ -166,11 +172,11 @@ class SqliteLeadStore(LeadStore):
                 ) VALUES (?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(register_nr) DO UPDATE SET
                     firmenname=COALESCE(NULLIF(excluded.firmenname, ''), buyer_leads.firmenname),
-                    liquidity_score=COALESCE(excluded.liquidity_score, buyer_leads.liquidity_score),
-                    confidence=COALESCE(excluded.confidence, buyer_leads.confidence),
-                    luxury_score=COALESCE(excluded.luxury_score, buyer_leads.luxury_score),
-                    ba_intent_score=COALESCE(excluded.ba_intent_score, buyer_leads.ba_intent_score),
-                    risk_score=COALESCE(excluded.risk_score, buyer_leads.risk_score),
+                    liquidity_score=COALESCE(NULLIF(excluded.liquidity_score, 0.0), buyer_leads.liquidity_score),
+                    confidence=COALESCE(NULLIF(excluded.confidence, 0.0), buyer_leads.confidence),
+                    luxury_score=COALESCE(NULLIF(excluded.luxury_score, 0.0), buyer_leads.luxury_score),
+                    ba_intent_score=COALESCE(NULLIF(excluded.ba_intent_score, 0.0), buyer_leads.ba_intent_score),
+                    risk_score=COALESCE(NULLIF(excluded.risk_score, 0.0), buyer_leads.risk_score),
                     entity_type=COALESCE(excluded.entity_type, buyer_leads.entity_type),
                     insolvenz_flag=COALESCE(excluded.insolvenz_flag, buyer_leads.insolvenz_flag),
                     olf_tier=COALESCE(excluded.olf_tier, buyer_leads.olf_tier),

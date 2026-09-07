@@ -150,3 +150,75 @@ def test_export_row_carries_contract_and_keeps_key_positions() -> None:
     assert str(row[15]).startswith("2026-09-01")  # Erstellt-Position unveraendert
     assert "handelsregister" in row[16] and "bundesanzeiger" in row[16]
     assert "liquidity=0.32" in row[17] and "ba_intent=0.25" in row[17]
+
+
+def _scored_profile() -> HNIProfile:
+    """Profil mit gespeicherten Scores (Liquditaet 0.8, Confidence 0.72, ...)."""
+    return _contract_profile()
+
+
+def _unscored_reimport() -> HNIProfile:
+    """Score-loser Neu-Import derselben Firma (Defaults 0.0/None).
+
+    Entspricht z. B. Apollo-Import (liquidity_score=0.0 = unscored) oder einem
+    Lauf ohne Scoring: Der Docstring von ``upsert_lead`` verspricht
+    nicht-zerstoererische Updates ("Existierende Werte bleiben erhalten,
+    sofern das neue Profil dort nichts enthaelt").
+    """
+    return HNIProfile(
+        entity_type="juristische_person",
+        name="Vertrag GmbH",
+        register_nr="HRB 999 B",
+        sources=["apollo_import"],
+        created_at=datetime.fromisoformat("2026-09-02T10:00:00"),
+    )
+
+
+def test_unscored_reimport_keeps_numeric_scores(tmp_path: Path) -> None:
+    """Falsifier: Score-loser Reimport darf gespeicherte Numerik nicht auf 0.0 wischen."""
+    db_path = tmp_path / "bl.db"
+    _create_contract_ready_db(db_path)
+    store = SqliteLeadStore(db_path)
+    store.upsert_lead(_scored_profile())
+    store.upsert_lead(_unscored_reimport())
+
+    back = store.get_leads({"olf_export": True})[0]
+    assert back.liquidity_score == 0.8
+    assert back.confidence == 0.72
+    assert back.luxury_score == 0.5
+    assert back.ba_intent_score == 0.3
+    assert back.evidence_ids == ["handelsregister", "bundesanzeiger"]
+    assert back.score_components["liquidity"] == 0.32
+
+
+def test_explicit_rescore_still_applies(tmp_path: Path) -> None:
+    """Negativkontrolle (Gegenrichtung): echte Neu-Scores (!= 0.0) werden uebernommen."""
+    db_path = tmp_path / "bl.db"
+    _create_contract_ready_db(db_path)
+    store = SqliteLeadStore(db_path)
+    store.upsert_lead(_scored_profile())
+
+    rescored = _scored_profile().model_copy(update={"liquidity_score": 0.95, "confidence": 0.9})
+    store.upsert_lead(rescored)
+
+    back = store.get_leads({"olf_export": True})[0]
+    assert back.liquidity_score == 0.95
+    assert back.confidence == 0.9
+    # Unangetastete Scores bleiben.
+    assert back.luxury_score == 0.5
+
+
+def test_partial_reimport_updates_only_scored_fields(tmp_path: Path) -> None:
+    """Teil-Update: nur gesetzte Felder aendern, Rest bleibt (Feldgranularitaet)."""
+    db_path = tmp_path / "bl.db"
+    _create_contract_ready_db(db_path)
+    store = SqliteLeadStore(db_path)
+    store.upsert_lead(_scored_profile())
+
+    partial = _unscored_reimport().model_copy(update={"luxury_score": 0.77})
+    store.upsert_lead(partial)
+
+    back = store.get_leads({"olf_export": True})[0]
+    assert back.luxury_score == 0.77
+    assert back.liquidity_score == 0.8
+    assert back.confidence == 0.72
