@@ -1,4 +1,17 @@
 
+### 2026-09-08 00:10 - feat(deploy): HNI Netcup LIVE-Deployment PROVEN (muse-spark)
+| Feld | Wert |
+|---|---|
+| Agent | opencode (muse-spark) |
+| Task | Continuation: SERVER_IDENTITY_AMBIGUOUS aufgeloest aus lokaler Autoritaet (netcup_status.py DEFAULT_HOST + WORKLOAD_INVENTORY + known_hosts, keine Keys gelesen). Identitaet bewiesen (Hostname == Inventar, Debian 6.12.107). Preflight PASS (16GB/503G-4%, Docker 29.8.0, 11 Company-Container, 0 failed units, sudo-n-Pattern). Delta: nur Doku seit Audit. Artifact c57b456→63cd0a4→a4eaa82→fa68885 (je archiviert+bewiesen+per scp). Server-Funde: (1) shared-contracts privat → Prod-Extra `osint-batch` (Commit 63cd0a4). (2) spacy-Top-Level-Import bricht --help → Lazy-Import + Fail-fast-Fuehrung (Commit a4eaa82). (3) sudo env_reset frisst HNI_IMAGE_TAG → `sudo -n env ...` (Runbook-Fix fa68885). Image: HISTORY PASS, Content PASS (kein .git/.env/DB/CSV/Keys), non-root 10000, read-only, cap-drop ALL, no-new-privs, 0 Ports. Runtime: ephemeral READY, STATE_WRITE PASS, Service Exit 0 (--help), Measure-Container (0.00% CPU, 432KiB, 1 PID), Restart→READY, ss-Delta NONE. Cleanup: measure/stale Images//tmp-Tars entfernt. Keine Live-Gates angeruehrt, keine echte DB migriert, keine Fremdservices betroffen. |
+| Dateien modifiziert | `pyproject.toml` (shared-contracts→osint-batch-Extra), `legal_osint_tracker/models/nlp_singleton.py` (Lazy-Import + RuntimeError-Fuehrung), `deploy/NETCUP.md` (One-Shot + sudo-env-Falle), `tests/test_container_contract.py` (+3: no-private-remote, spacy-frei-Import, nlp-fail-fast), `AGENTS.md` (Gotcha #8). |
+| Tests | 508 passed + 1 skipped → **511 passed + 1 skipped** (+3 neu), 0 failures. `git diff --cached --check` sauber. |
+| Live-Read-Only | Server nur via autorisiertem SSH (minh@, Key-Auth, kein Passwort/Key-Write); nur /opt/hni-leads (neu, minh-owned) + eigenes Volume/Image angefasst; 11 Fremdcontainer unberuehrt (vorher/nachher identisch). Keine Secrets je ausgegeben (History-Scan redacted, Logs=--help only). |
+| Konvention-Check | OK: explizites Staging, kein `git add .`, kein Live-Hotpatch (Fix→Test→Commit→Artifact→Rebuild), D:\agent-platform nur gelesen (Registry/Doku als Autoritaet). |
+| Git | Branch `agent/olf-evidence-persistence`. Commits `63cd0a4` + `a4eaa82` + `fa68885`. KEIN Push (owner-gated). |
+| Ergebnis | OK — Container deployed + verifiziert GEGEN ALLE §33-Kriterien (ausser bewusst geparkt: Resource-Limits nach echtem Run, Dependency-Pins). |
+| Follow-up (offen) | (1) Owner-Push (PRIVATE-Verify). (2) Erster echter supervised Pipeline-Run → Ressourcen messen → Limits setzen. (3) Dependency-Pins/Lockfile. (4) Echte DB-Migration / Live-Gates = separate Owner-Gates. (5) Base-Refresh-Policy (Rebuild zog neue python:3.12-slim → Image-ID neu bei gleichem Content). |
+
 ### 2026-09-07 22:30 - feat(deploy): Security-First Netcup Containerization, STOP vor Server-Mutation (muse-spark)
 | Feld | Wert |
 |---|---|
