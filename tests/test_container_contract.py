@@ -252,6 +252,21 @@ def test_env_contract_covers_all_prod_keys():
     assert not missing, f"Env-Vertrag unvollstaendig, fehlt: {sorted(missing)}"
 
 
+def test_prod_dependencies_need_no_private_remote():
+    """Regression (Server-Build): Prod-Install muss credential-frei sein.
+    Private/VCS-Quellen gehoeren in optionale Extras (z.B. osint-batch)."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover
+        import tomli as tomllib  # type: ignore[no-redef]
+
+    with open(ROOT / "pyproject.toml", "rb") as f:
+        project = tomllib.load(f)["project"]
+    base = project.get("dependencies", [])
+    bad = [d for d in base if re.search(r"(?i)(git\+|github\.com|ssh://|@\s*https?://)", d)]
+    assert not bad, f"Prod-Dependency braucht privaten Remote-Zugriff: {bad}"
+
+
 def test_env_example_has_no_real_values():
     offenders = []
     for i, line in enumerate(ENV_EXAMPLE.read_text(encoding="utf-8").splitlines(), 1):

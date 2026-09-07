@@ -15,7 +15,8 @@ dependencies = [
     "feedparser>=6.0.10",
     "rapidfuzz>=3.6.0",
     "tenacity>=8.2.0",
-    "shared-contracts @ git+https://github.com/trungminhdo4-glitch/shared-contracts.git@v1.0.0",
+    # Hinweis: `shared-contracts` (privates Repo, nur fuer run_osint_batch.py) ist KEINE
+    # Prod-Dependency (sonst waere kein credential-freier Image-Build moeglich) -> Extra `osint-batch`.
     "sqlalchemy>=2.0.0",
     "phonenumbers>=8.13.0",
     "python-dotenv>=1.0.0",
@@ -44,6 +45,11 @@ export-sheets = "export_to_sheets:main"
 streamlit-app = "legal_osint_tracker.app.streamlit_app:main"
 
 [project.optional-dependencies]
+# NUR run_osint_batch.py braucht shared-contracts (privates Repo). Server-Image und
+# Standard-Setup bleiben credential-frei: `pip install -e ".[osint-batch]"` bei Bedarf.
+osint_batch = [
+    "shared-contracts @ git+https://github.com/trungminhdo4-glitch/shared-contracts.git@v1.0.0",
+]
 # Bundesanzeiger CAPTCHA: Audio (faster-whisper bevorzugt, openai optional); OCR: opencv+pytesseract
 ba_captcha = [
     "faster-whisper",

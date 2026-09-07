@@ -127,7 +127,7 @@ pytest tests/ -v -k "test_liquidity"  # einzelne Test-Suite
 5. **Bundesanzeiger CAPTCHA**: Playwright erkennt CAPTCHA automatisch. Whisper-Fallback für Audio-CAPTCHA.
 6. **BrightData Proxy**: Muss in `.env` aktiviert sein (`PROXY_ENABLED=true`) damit Proxy-Rotation greift.
 7. **Impressum-Scraper**: `ansprechpartner` wird vor Persistenz SHA-256-gehasht (DSGVO-konform).
-8. **shared-contracts**: Muss via GitHub installiert sein (`pip install -e ./shared_contracts`). Ohne läuft `run_osint_batch.py` nicht.
+8. **shared-contracts**: Nur `run_osint_batch.py` braucht es (privates Repo, Extra `osint-batch`: `pip install -e ".[osint-batch]"`). Prod-Install/Container bleiben credential-frei.
 9. **Do-Not-Contact-Gate (2026-06-12)**: Alle drei Export-Pfade (`batch_upsert_hni_to_sheet`, Legacy, OLF) filtern gegen `data/suppression_list.json` (gitignored) — Modul `legal_osint_tracker/suppression.py`, fail-closed bei kaputter Liste. Widerspruchs-Einträge NUR lokal pflegen, nie committen. Format: PRIVACY.md / Modul-Docstring.
 10. **Apollo-Import-Gate (2026-06-13)**: `scripts/import_apollo_leads.py` — dry-run DEFAULT, `--execute` nur nach Owner-Freigabe. Quality-Gates: quality_1_10>=5, email_quality>=50. Suppression-Gate: `SuppressionList.is_suppressed_row()` vor jedem DB-Write. Dedup via `merge_profiles`-Logik. liquidity_score=0.0 mit JSON-Provenance `{"source":"apollo_import"}`.
 
