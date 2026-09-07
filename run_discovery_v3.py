@@ -323,9 +323,15 @@ def upsert_buyer_leads_v3(
         [8] risk_score_for_upsert (Optional[float]) — None = kein News-Scan in diesem Run,
             COALESCE erhaelt bestehenden Wert; float = explizit dieser Wert ueberschreibt.
         [9] last_news_check_iso (Optional[str]) — None = kein News-Scan, existing bleibt.
+        [10] preserve_scores (bool, default False) — True = Skip-BA/Fast-Modus:
+             BA-abgeleitete Numerik (liquidity/luxury/confidence/ba_intent)
+             per NULLIF-0.0; zugehoerige JSONs sowie olf_tier/hinweis (abgeleitet
+             aus ungescorten Inputs) per Keep; Kontakte/HR-Felder sowie
+             luxury_signals werden weiter aktualisiert.
     """
     now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     sql_rows: list[tuple[Any, ...]] = []
+    preserve_flags: list[bool] = []
     for row_data in company_rows:
         company, liq, score_json, hni = (
             row_data[0],
@@ -342,6 +348,8 @@ def upsert_buyer_leads_v3(
         #              last_news_check_iso = None (kein Update).
         risk_score_for_upsert: Optional[float] = row_data[8] if len(row_data) > 8 else None
         last_news_check_iso: Optional[str] = row_data[9] if len(row_data) > 9 else None
+        # Optionaler Index 10: Skip-BA/Fast-Erhalt (default False = Fresh-Truth).
+        preserve_scores: bool = bool(row_data[10]) if len(row_data) > 10 else False
         lux_sig = json.dumps(hni.luxury_signals, ensure_ascii=True) if hni.luxury_signals else ""
         sc_json = json.dumps(hni.score_components, ensure_ascii=True) if hni.score_components else None
         ev_json = json.dumps(hni.evidence_ids, ensure_ascii=True) if hni.evidence_ids else None
@@ -351,6 +359,7 @@ def upsert_buyer_leads_v3(
         imp_url = (
             getattr(company, "impressum_url", None) or getattr(hni, "impressum_url", None) or ""
         )
+        preserve_flags.append(preserve_scores)
         sql_rows.append(
             (
                 company.register_nr,
@@ -402,6 +411,8 @@ def upsert_buyer_leads_v3(
     if dry_run:
         logger.info("Dry-run: %d Zeilen würden in buyer_leads (v3) geschrieben.", len(sql_rows))
         return len(sql_rows)
+    std_rows = [t for t, keep in zip(sql_rows, preserve_flags) if not keep]
+    pres_rows = [t for t, keep in zip(sql_rows, preserve_flags) if keep]
     with sqlite3.connect(db_path) as conn:
         conn.executemany(
             """
@@ -461,7 +472,68 @@ def upsert_buyer_leads_v3(
                 contradicting_evidence_json=COALESCE(excluded.contradicting_evidence_json, buyer_leads.contradicting_evidence_json),
                 missing_evidence_json=COALESCE(excluded.missing_evidence_json, buyer_leads.missing_evidence_json)
             """,
-            sql_rows,
+            std_rows,
+        )
+        if pres_rows:
+            conn.executemany(
+            """
+            INSERT INTO buyer_leads (
+                register_nr, firmenname, geschaeftsfuehrer, rechtsform, sitz, registergericht,
+                liquidity_score, liquidity_score_json, quelle_url, entdeckt_am, zuletzt_aktualisiert,
+                website, telefon, email, unternehmensgegenstand, stammkapital_eur, ansprechpartner,
+                ansprechpartner_hash,
+                luxury_score, luxury_signals, confidence, entity_type, insolvenz_flag,
+                olf_tier, ba_intent_score,
+                exit_value_eur, exit_event, company_affiliation, role, hinweis, entity_subtype, risk_score,
+                is_natural_person, asset_holding_company, luxury_buyer_signal, hni_trust_score,
+                discovered_emails, document_authors, impressum_url, last_news_check,
+                score_components_json, evidence_ids_json, contradicting_evidence_json, missing_evidence_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(register_nr) DO UPDATE SET
+                firmenname=excluded.firmenname,
+                geschaeftsfuehrer=COALESCE(excluded.geschaeftsfuehrer, buyer_leads.geschaeftsfuehrer),
+                rechtsform=excluded.rechtsform,
+                sitz=excluded.sitz,
+                registergericht=excluded.registergericht,
+                liquidity_score=COALESCE(NULLIF(excluded.liquidity_score, 0.0), buyer_leads.liquidity_score),
+                liquidity_score_json=buyer_leads.liquidity_score_json,
+                quelle_url=excluded.quelle_url,
+                zuletzt_aktualisiert=excluded.zuletzt_aktualisiert,
+                website=COALESCE(excluded.website, buyer_leads.website),
+                telefon=COALESCE(excluded.telefon, buyer_leads.telefon),
+                email=COALESCE(excluded.email, buyer_leads.email),
+                unternehmensgegenstand=COALESCE(excluded.unternehmensgegenstand, buyer_leads.unternehmensgegenstand),
+                stammkapital_eur=COALESCE(excluded.stammkapital_eur, buyer_leads.stammkapital_eur),
+                ansprechpartner=COALESCE(excluded.ansprechpartner, buyer_leads.ansprechpartner),
+                ansprechpartner_hash=COALESCE(excluded.ansprechpartner_hash, buyer_leads.ansprechpartner_hash),
+                luxury_score=COALESCE(NULLIF(excluded.luxury_score, 0.0), buyer_leads.luxury_score),
+                luxury_signals=excluded.luxury_signals,
+                confidence=COALESCE(NULLIF(excluded.confidence, 0.0), buyer_leads.confidence),
+                entity_type=excluded.entity_type,
+                insolvenz_flag=excluded.insolvenz_flag,
+                olf_tier=buyer_leads.olf_tier,
+                ba_intent_score=COALESCE(NULLIF(excluded.ba_intent_score, 0.0), buyer_leads.ba_intent_score),
+                exit_value_eur=excluded.exit_value_eur,
+                exit_event=excluded.exit_event,
+                company_affiliation=excluded.company_affiliation,
+                role=excluded.role,
+                hinweis=buyer_leads.hinweis,
+                entity_subtype=excluded.entity_subtype,
+                risk_score=COALESCE(excluded.risk_score, buyer_leads.risk_score),
+                is_natural_person=excluded.is_natural_person,
+                asset_holding_company=excluded.asset_holding_company,
+                luxury_buyer_signal=excluded.luxury_buyer_signal,
+                hni_trust_score=excluded.hni_trust_score,
+                discovered_emails=COALESCE(excluded.discovered_emails, buyer_leads.discovered_emails),
+                document_authors=COALESCE(excluded.document_authors, buyer_leads.document_authors),
+                impressum_url=COALESCE(excluded.impressum_url, buyer_leads.impressum_url),
+                last_news_check=COALESCE(excluded.last_news_check, buyer_leads.last_news_check),
+                score_components_json=buyer_leads.score_components_json,
+                evidence_ids_json=buyer_leads.evidence_ids_json,
+                contradicting_evidence_json=buyer_leads.contradicting_evidence_json,
+                missing_evidence_json=buyer_leads.missing_evidence_json
+            """,
+            pres_rows,
         )
         conn.commit()
     return len(sql_rows)
@@ -1044,6 +1116,8 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 document_authors,
                 risk_score_for_upsert,
                 last_news_check_iso,
+                # Skip-BA/Fast: kein Scoring in diesem Run — Bestand erhalten.
+                bool(cfg.skip_ba),
             )
         )
         if not cfg.dry_run and state_path is not None:
@@ -1144,7 +1218,7 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
     out_olf = cfg.output in ("olf", "all")
     if out_sql:
         ensure_buyer_leads_hni_profile_columns(db_path)
-        to_write: list[Any] = []  # tuple[CompanyRecord, float, str, HNIProfile, int, int, str, str]
+        to_write: list[Any] = []  # tuple[CompanyRecord, float, str, HNIProfile, int, int, str, str, float|None, str|None, bool]
         if final:
             final_keys = {_profile_merge_key(p) for p in final}
             for row in to_db:
@@ -1152,7 +1226,10 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 if mk not in final_keys:
                     continue
                 p_hni = next((p for p in final if _profile_merge_key(p) == mk), row[3])
-                to_write.append((row[0], row[1], row[2], p_hni))
+                # Optionen (is_nat/is_asset/Emails/Autoren/risk/news/preserve)
+                # aus der Loop-Zeile uebernehmen — sonst wuerden sie still auf
+                # Defaults fallen (z. B. risk_score-Verlust, preserve-Verlust).
+                to_write.append((row[0], row[1], row[2], p_hni) + tuple(row[4:]))
             for p in final:
                 if p.entity_type != "natuerliche_person":
                     continue
