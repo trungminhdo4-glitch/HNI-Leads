@@ -14,6 +14,7 @@ from legal_osint_tracker.config.config_loader import get_olf_settings
 from legal_osint_tracker.integrations.google_sheets import get_sheets_client
 from legal_osint_tracker.integrations.sheet_rate_limiter import default_sheet_rate_limiter
 from legal_osint_tracker.models.hni_profile import HNIProfile
+from legal_osint_tracker.pipelines.call_priority import call_priority_key
 from legal_osint_tracker.pipelines.hinweis_generator import HinweisGenerator, primary_source_url
 from legal_osint_tracker.pipelines.olf_classifier import OLFTier
 
@@ -133,7 +134,9 @@ class OLFExporter:
 
         for key in ("hot", "warm", "pool"):
             title = titles[key]
-            tier_list = buckets[key]
+            # Call-Prioritaet: Broker ruft von oben nach unten ab
+            # (kontaktierbar > belegt > Score; Schema unveraendert).
+            tier_list = sorted(buckets[key], key=lambda pt: call_priority_key(pt[0]))
             if not tier_list:
                 counts[title] = 0
                 continue
