@@ -6,7 +6,9 @@
 
 ARG PYTHON_BASE=python:3.12-slim-bookworm
 
-# ---------- Builder: Prod-Dependencies (inkl. git+https shared-contracts) ----------
+# ---------- Builder: Prod-Dependencies (credential-frei: NUR default-Deps aus
+# pyproject.toml, gepinnt via deploy/constraints-prod.txt; das opt-in Extra
+# `osint-batch` (privates shared-contracts-Repo) wird NICHT installiert) ----------
 FROM ${PYTHON_BASE} AS builder
 ENV PIP_NO_CACHE_DIR=1 \
     PYTHONDONTWRITEBYTECODE=1
@@ -15,9 +17,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY pyproject.toml README.md ./
+COPY deploy/constraints-prod.txt ./constraints-prod.txt
 COPY legal_osint_tracker ./legal_osint_tracker
 COPY feeds ./feeds
-RUN pip install --prefix=/install --no-cache-dir .
+RUN python -m pip install --constraint /src/constraints-prod.txt --prefix=/install --no-cache-dir .
 
 # ---------- Runtime: minimal, non-root ----------
 FROM ${PYTHON_BASE} AS runtime

@@ -143,6 +143,7 @@ def test_build_context_keeps_required_files():
         ".dockerignore",
         "README.md",
         "pyproject.toml",
+        "deploy/constraints-prod.txt",
         "run_discovery_v3.py",
         "export_to_sheets.py",
         "deploy/docker-healthcheck.py",
