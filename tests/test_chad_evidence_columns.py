@@ -61,15 +61,17 @@ def test_chad_headers_end_with_evidence_columns() -> None:
         "HINWEIS",
         "TYP",
     ]
-    assert ets.CHAD_HEADERS[-2:] == ["Beleg-IDs", "Score-Komponenten"]
+    assert ets.CHAD_HEADERS[-3:] == ["Beleg-IDs", "Score-Komponenten", "Discovery-Keywords"]
 
 
 def test_chad_row_carries_evidence_contract() -> None:
     """Zeile traegt Beleg-IDs + Score-Komponenten im OLF-Format."""
     row = ets._hni_to_chad_row(_evi_profile())
-    assert len(row) == len(ets.CHAD_HEADERS) == 20
-    assert "handelsregister" in row[-2] and "bundesanzeiger" in row[-2]
-    assert "liquidity=0.32" in row[-1] and "ba_intent=0.25" in row[-1]
+    assert len(row) == len(ets.CHAD_HEADERS) == 21
+    belege = row[ets.CHAD_HEADERS.index("Beleg-IDs")]
+    komponenten = row[ets.CHAD_HEADERS.index("Score-Komponenten")]
+    assert "handelsregister" in belege and "bundesanzeiger" in belege
+    assert "liquidity=0.32" in komponenten and "ba_intent=0.25" in komponenten
     # Kernpositionen unveraendert.
     assert row[0] == "Beleg GmbH"
     assert row[2] == 0.8
@@ -78,8 +80,9 @@ def test_chad_row_carries_evidence_contract() -> None:
 def test_chad_row_empty_evidence_is_blank() -> None:
     """Negativkontrolle: ohne Vertrag keine 'None'-Strings, nur Leerzellen."""
     row = ets._hni_to_chad_row(_evi_profile(score_components={}, evidence_ids=[]))
-    assert row[-2] == ""
-    assert row[-1] == ""
+    assert row[ets.CHAD_HEADERS.index("Beleg-IDs")] == ""
+    assert row[ets.CHAD_HEADERS.index("Score-Komponenten")] == ""
+    assert row[ets.CHAD_HEADERS.index("Discovery-Keywords")] == ""
     assert "None" not in " | ".join(str(c) for c in row)
 
 
@@ -104,8 +107,8 @@ def test_batch_upsert_update_range_covers_evidence_cols(tmp_path, monkeypatch) -
     assert result["added"] == 0
     assert updates, "UPDATE erwartet"
     (args, _kw) = updates[0]
-    assert args[1] == "A2:T2", f"Range muss 20 Spalten abdecken, war {args[1]}"
-    assert len(args[2][0]) == 20
+    assert args[1] == "A2:U2", f"Range muss 21 Spalten abdecken, war {args[1]}"
+    assert len(args[2][0]) == 21
 
 
 def test_legacy_18col_row_still_matches_key(tmp_path, monkeypatch) -> None:

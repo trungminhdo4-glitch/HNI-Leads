@@ -44,7 +44,7 @@ def test_export_columns_hot_bold(mock_gc: MagicMock) -> None:
     ws.append_rows.assert_called_once()
     args, _kw = ws.append_rows.call_args
     row = args[0][0]
-    assert len(row) == 18
+    assert len(row) == 19
     assert row[0] == p.name
     assert row[1] == ""
     assert row[2] == "https://a.example"
@@ -76,6 +76,7 @@ def test_idempotent_name_register(mock_gc: MagicMock) -> None:
         "Erstellt",
         "Beleg-IDs",
         "Score-Komponenten",
+        "Discovery-Keywords",
     ]
     hdr = [h for h, _ in _VISIBLE_COLS] + _HIDDEN_HDR
 

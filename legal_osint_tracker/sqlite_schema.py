@@ -34,9 +34,7 @@ def ensure_buyer_leads_hni_profile_columns(db_path: Path | str) -> None:
     """Additive Spalten für HNI-Profile in ``buyer_leads`` (idempotent, ALTER TABLE)."""
     p = Path(db_path)
     with sqlite3.connect(p) as conn:
-        have = {
-            row[1] for row in conn.execute("PRAGMA table_info(buyer_leads)").fetchall()
-        }
+        have = {row[1] for row in conn.execute("PRAGMA table_info(buyer_leads)").fetchall()}
         for col, sql_t in (
             ("luxury_score", "REAL"),
             ("luxury_signals", "TEXT"),
@@ -69,6 +67,7 @@ def ensure_buyer_leads_hni_profile_columns(db_path: Path | str) -> None:
             ("evidence_ids_json", "TEXT"),
             ("contradicting_evidence_json", "TEXT"),
             ("missing_evidence_json", "TEXT"),
+            ("discovery_keywords_json", "TEXT"),
         ):
             if col in have:
                 continue
@@ -113,9 +112,7 @@ def create_indexes(conn: sqlite3.Connection) -> None:
             gefunden_am TEXT
         )"""
     )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_ges_register_nr ON gesellschafter(register_nr)"
-    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ges_register_nr ON gesellschafter(register_nr)")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS linkedin_profiles (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -127,6 +124,4 @@ def create_indexes(conn: sqlite3.Connection) -> None:
             found_at TEXT
         )"""
     )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_li_register_nr ON linkedin_profiles(register_nr)"
-    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_li_register_nr ON linkedin_profiles(register_nr)")

@@ -49,6 +49,10 @@ from legal_osint_tracker.pipelines.hinweis_generator import HinweisGenerator
 from legal_osint_tracker.pipelines.luxury_scorer import LuxuryScorer
 from legal_osint_tracker.pipelines.olf_classifier import OLFClassifier
 from legal_osint_tracker.pipelines.olf_export import OLFExporter
+from legal_osint_tracker.pipelines.discovery_provenance import (
+    merge_discovery_keywords,
+    normalize_discovery_keyword,
+)
 from legal_osint_tracker.sqlite_schema import (
     ensure_buyer_leads_hni_profile_columns,
     ensure_insolvenz_leads_table,
@@ -329,10 +333,17 @@ def upsert_buyer_leads_v3(
              per Keep, ausser frische Insolvenz (excluded.insolvenz_flag=1)
              loescht den Tier (kein staler HOT-Zombie); Kontakte/HR-Felder
              sowie luxury_signals werden weiter aktualisiert.
+             Discovery-Keywords werden auch im Preserve-Modus UNIONIERT
+             (neuer Suchpfad = neues Faktum, kein Score).
+        [11] data_source (Optional[str], default "handelsregister") — stabile
+             Herkunftsmarke. First-wins: bestehender nicht-leerer Wert bleibt
+             (schuetzt manuelle Backfills), NULL/Legacy wird gesetzt.
     """
     now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     sql_rows: list[tuple[Any, ...]] = []
     preserve_flags: list[bool] = []
+    incoming_kw: list[list[str]] = []
+    data_sources: list[str] = []
     for row_data in company_rows:
         company, liq, score_json, hni = (
             row_data[0],
@@ -351,16 +362,31 @@ def upsert_buyer_leads_v3(
         last_news_check_iso: Optional[str] = row_data[9] if len(row_data) > 9 else None
         # Optionaler Index 10: Skip-BA/Fast-Erhalt (default False = Fresh-Truth).
         preserve_scores: bool = bool(row_data[10]) if len(row_data) > 10 else False
+        # Optionaler Index 11: stabile Herkunftsmarke (default "handelsregister").
+        raw_ds = row_data[11] if len(row_data) > 11 else None
+        data_source = str(raw_ds).strip() if raw_ds else ""
+        if not data_source:
+            data_source = "handelsregister"
         lux_sig = json.dumps(hni.luxury_signals, ensure_ascii=True) if hni.luxury_signals else ""
-        sc_json = json.dumps(hni.score_components, ensure_ascii=True) if hni.score_components else None
+        sc_json = (
+            json.dumps(hni.score_components, ensure_ascii=True) if hni.score_components else None
+        )
         ev_json = json.dumps(hni.evidence_ids, ensure_ascii=True) if hni.evidence_ids else None
-        ce_json = json.dumps(hni.contradicting_evidence, ensure_ascii=True) if hni.contradicting_evidence else None
-        me_json = json.dumps(hni.missing_evidence, ensure_ascii=True) if hni.missing_evidence else None
+        ce_json = (
+            json.dumps(hni.contradicting_evidence, ensure_ascii=True)
+            if hni.contradicting_evidence
+            else None
+        )
+        me_json = (
+            json.dumps(hni.missing_evidence, ensure_ascii=True) if hni.missing_evidence else None
+        )
         insol_i = 1 if hni.insolvenz_flag else 0
         imp_url = (
             getattr(company, "impressum_url", None) or getattr(hni, "impressum_url", None) or ""
         )
         preserve_flags.append(preserve_scores)
+        incoming_kw.append(merge_discovery_keywords(hni.discovery_keywords))
+        data_sources.append(data_source)
         sql_rows.append(
             (
                 company.register_nr,
@@ -412,9 +438,55 @@ def upsert_buyer_leads_v3(
     if dry_run:
         logger.info("Dry-run: %d Zeilen würden in buyer_leads (v3) geschrieben.", len(sql_rows))
         return len(sql_rows)
+    # Additive Vertrags-Spalten sicherstellen (idempotent; schuetzt auch die
+    # Discovery-SELECTs/INSERTs unten auf DBs ohne ensure-Aufruf).
+    ensure_buyer_leads_hni_profile_columns(db_path)
     std_rows = [t for t, keep in zip(sql_rows, preserve_flags) if not keep]
     pres_rows = [t for t, keep in zip(sql_rows, preserve_flags) if keep]
+    std_kw = [k for k, keep in zip(incoming_kw, preserve_flags) if not keep]
+    pres_kw = [k for k, keep in zip(incoming_kw, preserve_flags) if keep]
+    std_ds = [d for d, keep in zip(data_sources, preserve_flags) if not keep]
+    pres_ds = [d for d, keep in zip(data_sources, preserve_flags) if keep]
     with sqlite3.connect(db_path) as conn:
+        # Sofort-Write-Lock: Batch-SELECT->UNION->INSERT ist sonst gegen
+        # parallele Writer (z. B. zwei Pipeline-Prozesse) verlierbar.
+        conn.execute("BEGIN IMMEDIATE")
+        # Discovery-Provenance: Bestand lesen und UNION bilden (ein SELECT fuer
+        # alle Keys; SQLite hat kein JSON-Union). Danach enthaelt jede Zeile
+        # die vereinigte Keyword-Liste (A+B statt Overwrite).
+        stored: dict[str, list[str]] = {}
+        regs = [str(t[0]) for t in sql_rows]
+        if regs:
+            try:
+                placeholders = ",".join("?" for _ in regs)
+                for reg_nr, raw_kw in conn.execute(
+                    f"SELECT register_nr, discovery_keywords_json FROM buyer_leads"
+                    f" WHERE register_nr IN ({placeholders})",
+                    regs,
+                ).fetchall():
+                    if raw_kw:
+                        try:
+                            parsed = json.loads(str(raw_kw))
+                            if isinstance(parsed, list):
+                                stored[str(reg_nr)] = [str(x) for x in parsed if str(x).strip()]
+                        except (json.JSONDecodeError, TypeError, ValueError):
+                            continue
+            except sqlite3.OperationalError:
+                # Spalte fehlt (DB ohne ensure-Migration) — dann nur Incoming.
+                stored = {}
+
+        def _enriched(
+            rows: list[tuple[Any, ...]], kws: list[list[str]], dss: list[str]
+        ) -> list[tuple[Any, ...]]:
+            out: list[tuple[Any, ...]] = []
+            for t, kw, ds in zip(rows, kws, dss):
+                merged = merge_discovery_keywords(stored.get(str(t[0]), []), kw)
+                kw_json = json.dumps(merged, ensure_ascii=True) if merged else None
+                out.append((*t, kw_json, ds))
+            return out
+
+        std_rows = _enriched(std_rows, std_kw, std_ds)
+        pres_rows = _enriched(pres_rows, pres_kw, pres_ds)
         conn.executemany(
             """
             INSERT INTO buyer_leads (
@@ -427,8 +499,9 @@ def upsert_buyer_leads_v3(
                 exit_value_eur, exit_event, company_affiliation, role, hinweis, entity_subtype, risk_score,
                 is_natural_person, asset_holding_company, luxury_buyer_signal, hni_trust_score,
                 discovered_emails, document_authors, impressum_url, last_news_check,
-                score_components_json, evidence_ids_json, contradicting_evidence_json, missing_evidence_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                score_components_json, evidence_ids_json, contradicting_evidence_json, missing_evidence_json,
+                discovery_keywords_json, data_source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(register_nr) DO UPDATE SET
                 firmenname=excluded.firmenname,
                 geschaeftsfuehrer=COALESCE(excluded.geschaeftsfuehrer, buyer_leads.geschaeftsfuehrer),
@@ -471,13 +544,15 @@ def upsert_buyer_leads_v3(
                 score_components_json=COALESCE(excluded.score_components_json, buyer_leads.score_components_json),
                 evidence_ids_json=COALESCE(excluded.evidence_ids_json, buyer_leads.evidence_ids_json),
                 contradicting_evidence_json=COALESCE(excluded.contradicting_evidence_json, buyer_leads.contradicting_evidence_json),
-                missing_evidence_json=COALESCE(excluded.missing_evidence_json, buyer_leads.missing_evidence_json)
+                missing_evidence_json=COALESCE(excluded.missing_evidence_json, buyer_leads.missing_evidence_json),
+                discovery_keywords_json=excluded.discovery_keywords_json,
+                data_source=COALESCE(NULLIF(buyer_leads.data_source, ''), excluded.data_source)
             """,
             std_rows,
         )
         if pres_rows:
             conn.executemany(
-            """
+                """
             INSERT INTO buyer_leads (
                 register_nr, firmenname, geschaeftsfuehrer, rechtsform, sitz, registergericht,
                 liquidity_score, liquidity_score_json, quelle_url, entdeckt_am, zuletzt_aktualisiert,
@@ -488,8 +563,9 @@ def upsert_buyer_leads_v3(
                 exit_value_eur, exit_event, company_affiliation, role, hinweis, entity_subtype, risk_score,
                 is_natural_person, asset_holding_company, luxury_buyer_signal, hni_trust_score,
                 discovered_emails, document_authors, impressum_url, last_news_check,
-                score_components_json, evidence_ids_json, contradicting_evidence_json, missing_evidence_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                score_components_json, evidence_ids_json, contradicting_evidence_json, missing_evidence_json,
+                discovery_keywords_json, data_source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(register_nr) DO UPDATE SET
                 firmenname=excluded.firmenname,
                 geschaeftsfuehrer=COALESCE(excluded.geschaeftsfuehrer, buyer_leads.geschaeftsfuehrer),
@@ -532,10 +608,12 @@ def upsert_buyer_leads_v3(
                 score_components_json=buyer_leads.score_components_json,
                 evidence_ids_json=buyer_leads.evidence_ids_json,
                 contradicting_evidence_json=buyer_leads.contradicting_evidence_json,
-                missing_evidence_json=buyer_leads.missing_evidence_json
+                missing_evidence_json=buyer_leads.missing_evidence_json,
+                discovery_keywords_json=excluded.discovery_keywords_json,
+                data_source=COALESCE(NULLIF(buyer_leads.data_source, ''), excluded.data_source)
             """,
-            pres_rows,
-        )
+                pres_rows,
+            )
         conn.commit()
     return len(sql_rows)
 
@@ -641,6 +719,9 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
         bundesland=cfg.bundesland,
         max_results=cfg.max_results,
     )
+    # Discovery-Provenance dieses Runs (ein Keyword pro Run; Merge/DB
+    # vereinen ueber Runs hinweg). "" = keine Provenance (nie erfinden).
+    run_keyword = normalize_discovery_keyword(cfg.schlagwort)
     state_path: Path | None = None
     run_uuid = ""
     processed_set: set[str] = set()
@@ -748,6 +829,9 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
             insolvenz_flag=in_ins,
             liquidity_source="bundesanzeiger",
             has_ma_listing=False,
+            # Discovery-Provenance: Das Such-Keyword, das diesen Lead
+            # erzeugte (Merge/DB bilden spaeter die Vereinigung).
+            discovery_keywords=([run_keyword] if run_keyword else []),
         )
         imp: ImpressumData | None = None
         c2: CompanyRecord = c
@@ -1219,7 +1303,9 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
     out_olf = cfg.output in ("olf", "all")
     if out_sql:
         ensure_buyer_leads_hni_profile_columns(db_path)
-        to_write: list[Any] = []  # tuple[CompanyRecord, float, str, HNIProfile, int, int, str, str, float|None, str|None, bool]
+        to_write: list[
+            Any
+        ] = []  # tuple[CompanyRecord, float, str, HNIProfile, int, int, str, str, float|None, str|None, bool, str|None]
         if final:
             final_keys = {_profile_merge_key(p) for p in final}
             for row in to_db:
@@ -1252,7 +1338,15 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                     abfrage_timestamp=datetime.now(UTC),
                 )
                 pj = p.model_copy(update={"register_nr": reg})
-                to_write.append((stub, 0.0, "{}", pj, 1, 0, "", ""))
+                # Natuerliche Personen stammen aus Exit-/Foundation-Crawlern
+                # (nie aus der HR-Keyword-Suche): stabile Marke statt Default.
+                if (p.entity_subtype or "") == "HNWI/Stiftung":
+                    stub_source = "foundation"
+                elif p.exit_event:
+                    stub_source = "exit"
+                else:
+                    stub_source = "sonstige_quellen"
+                to_write.append((stub, 0.0, "{}", pj, 1, 0, "", "", None, None, False, stub_source))
         upsert_buyer_leads_v3(db_path, to_write, dry_run=False)
     if out_sh:
         gsh = get_settings().get("google_sheets") or {}

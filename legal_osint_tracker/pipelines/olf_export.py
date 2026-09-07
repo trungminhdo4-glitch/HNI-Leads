@@ -1,5 +1,5 @@
 """
-OLF-Export: Ziel-Spalten A–R (sichtbar A–E), drei Worksheets HOT/WARM/POOL.
+OLF-Export: Ziel-Spalten A–S (sichtbar A–E), drei Worksheets HOT/WARM/POOL.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ def _hinweis_cell(p: HNIProfile) -> str:
 
 
 def _hidden_vals(p: HNIProfile, tier: OLFTier) -> list[str]:
-    """Spalten F–P als Strings."""
+    """Spalten F–S als Strings."""
     er = p.created_at
     er_s = er.strftime("%Y-%m-%d") if isinstance(er, datetime) else str(er)[:10]
     return [
@@ -54,6 +54,7 @@ def _hidden_vals(p: HNIProfile, tier: OLFTier) -> list[str]:
         er_s,
         "; ".join(p.evidence_ids),
         "; ".join(f"{k}={v:.2f}" for k, v in sorted(p.score_components.items())),
+        "; ".join(p.discovery_keywords),
     ]
 
 
@@ -74,7 +75,7 @@ def _match_key(row: list[str]) -> tuple[str, str]:
 
 
 class OLFExporter:
-    """Schreibt klassifizierte Profile auf drei Tabs; blendet Spalten F–P aus."""
+    """Schreibt klassifizierte Profile auf drei Tabs; blendet Spalten F–S aus."""
 
     def export(
         self,
@@ -130,6 +131,7 @@ class OLFExporter:
             "Erstellt",
             "Beleg-IDs",
             "Score-Komponenten",
+            "Discovery-Keywords",
         ]
 
         for key in ("hot", "warm", "pool"):
@@ -144,7 +146,7 @@ class OLFExporter:
                 ws = sh.worksheet(title)
             except gspread.exceptions.WorksheetNotFound:
                 default_sheet_rate_limiter.wait_if_needed()
-                ws = sh.add_worksheet(title=title, rows=3000, cols=18)
+                ws = sh.add_worksheet(title=title, rows=3000, cols=19)
 
             existing_rows = ws.get_all_values() or []
             seen: set[tuple[str, str]] = set()
@@ -172,7 +174,10 @@ class OLFExporter:
                 continue
 
             nrow_before = len(existing_rows)
-            if not existing_rows or [str(x) for x in (existing_rows[0] or [])[: len(headers)]] != headers:
+            if (
+                not existing_rows
+                or [str(x) for x in (existing_rows[0] or [])[: len(headers)]] != headers
+            ):
                 default_sheet_rate_limiter.wait_if_needed()
                 ws.update("A1", [headers], value_input_option="USER_ENTERED")
                 nrow_before = max(nrow_before, 1)
@@ -194,7 +199,7 @@ class OLFExporter:
                                         "sheetId": sheet_id,
                                         "dimension": "COLUMNS",
                                         "startIndex": 5,
-                                        "endIndex": 18,
+                                        "endIndex": 19,
                                     },
                                     "properties": {"hiddenByUser": True},
                                     "fields": "hiddenByUser",

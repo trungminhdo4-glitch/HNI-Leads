@@ -103,6 +103,7 @@ def _sqlite_row_to_hni(row: dict[str, Any]) -> HNIProfile:
         evidence_ids=_parse_json_str_list(row.get("evidence_ids_json")),
         contradicting_evidence=_parse_json_str_list(row.get("contradicting_evidence_json")),
         missing_evidence=_parse_json_str_list(row.get("missing_evidence_json")),
+        discovery_keywords=_parse_json_str_list(row.get("discovery_keywords_json")),
         exit_value_eur=row.get("exit_value_eur"),
         exit_event=row.get("exit_event"),
         company_affiliation=row.get("company_affiliation"),
@@ -153,12 +154,42 @@ class SqliteLeadStore(LeadStore):
         ensure_buyer_leads_hni_profile_columns(self._db_path)
         now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         # Leere Vertragsfelder -> None, damit COALESCE den Bestand behaelt.
-        sc_json = json.dumps(lead.score_components, ensure_ascii=True) if lead.score_components else None
+        sc_json = (
+            json.dumps(lead.score_components, ensure_ascii=True) if lead.score_components else None
+        )
         ev_json = json.dumps(lead.evidence_ids, ensure_ascii=True) if lead.evidence_ids else None
-        ce_json = json.dumps(lead.contradicting_evidence, ensure_ascii=True) if lead.contradicting_evidence else None
-        me_json = json.dumps(lead.missing_evidence, ensure_ascii=True) if lead.missing_evidence else None
+        ce_json = (
+            json.dumps(lead.contradicting_evidence, ensure_ascii=True)
+            if lead.contradicting_evidence
+            else None
+        )
+        me_json = (
+            json.dumps(lead.missing_evidence, ensure_ascii=True) if lead.missing_evidence else None
+        )
         # liquidity_score_json ist NOT NULL im Basis-Schema — Default '{}' beim Insert.
+        # Discovery-Keywords: UNION (nicht Keep/Overwrite) — ein Reimport ueber
+        # einen neuen Suchpfad addiert Provenance, statt sie zu ersetzen.
+        # Dafuer Bestand lesen und in Python vereinen (SQLite hat kein JSON-Union).
+        from legal_osint_tracker.pipelines.discovery_provenance import merge_discovery_keywords
+
+        lead_key = lead.register_nr or lead.name
         with sqlite3.connect(self._db_path) as conn:
+            # Sofort-Write-Lock: SELECT->UNION->INSERT ist sonst gegen
+            # parallele Writer (z. B. zwei Pipeline-Prozesse) verlierbar.
+            conn.execute("BEGIN IMMEDIATE")
+            existing_kw_raw: object = None
+            try:
+                found = conn.execute(
+                    "SELECT discovery_keywords_json FROM buyer_leads WHERE register_nr = ?",
+                    (lead_key,),
+                ).fetchone()
+                existing_kw_raw = found[0] if found else None
+            except sqlite3.OperationalError:
+                existing_kw_raw = None
+            merged_kw = merge_discovery_keywords(
+                _parse_json_str_list(existing_kw_raw), lead.discovery_keywords
+            )
+            kw_json = json.dumps(merged_kw, ensure_ascii=True) if merged_kw else None
             conn.execute(
                 """
                 INSERT INTO buyer_leads (
@@ -168,8 +199,9 @@ class SqliteLeadStore(LeadStore):
                     email, telefon, impressum_url,
                     entdeckt_am, zuletzt_aktualisiert,
                     score_components_json, evidence_ids_json,
-                    contradicting_evidence_json, missing_evidence_json
-                ) VALUES (?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    contradicting_evidence_json, missing_evidence_json,
+                    discovery_keywords_json
+                ) VALUES (?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(register_nr) DO UPDATE SET
                     firmenname=COALESCE(NULLIF(excluded.firmenname, ''), buyer_leads.firmenname),
                     liquidity_score=COALESCE(NULLIF(excluded.liquidity_score, 0.0), buyer_leads.liquidity_score),
@@ -187,7 +219,8 @@ class SqliteLeadStore(LeadStore):
                     score_components_json=COALESCE(excluded.score_components_json, buyer_leads.score_components_json),
                     evidence_ids_json=COALESCE(excluded.evidence_ids_json, buyer_leads.evidence_ids_json),
                     contradicting_evidence_json=COALESCE(excluded.contradicting_evidence_json, buyer_leads.contradicting_evidence_json),
-                    missing_evidence_json=COALESCE(excluded.missing_evidence_json, buyer_leads.missing_evidence_json)
+                    missing_evidence_json=COALESCE(excluded.missing_evidence_json, buyer_leads.missing_evidence_json),
+                    discovery_keywords_json=excluded.discovery_keywords_json
                 """,
                 (
                     lead.register_nr or lead.name,
@@ -209,6 +242,7 @@ class SqliteLeadStore(LeadStore):
                     ev_json,
                     ce_json,
                     me_json,
+                    kw_json,
                 ),
             )
             conn.commit()

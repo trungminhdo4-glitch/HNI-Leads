@@ -75,6 +75,7 @@ CHAD_HEADERS: list[str] = [
     "DOCUMENT_AUTHORS",
     "Beleg-IDs",
     "Score-Komponenten",
+    "Discovery-Keywords",
 ]
 
 # Kompatibilitaets-HEADERS (alte Export-API)
@@ -119,9 +120,7 @@ def _is_transient_sheet_error(exc: BaseException) -> bool:
         if code in (429, 500, 502, 503, 504):
             return True
         msg = str(exc).lower()
-        if any(
-            kw in msg for kw in ("rate", "quota", "timeout", "unavailable", "backend")
-        ):
+        if any(kw in msg for kw in ("rate", "quota", "timeout", "unavailable", "backend")):
             return True
     if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
         return True
@@ -151,9 +150,7 @@ def _wrap_sheet_call(fn):
     wait=wait_exponential(multiplier=1, min=_RETRY_MIN_WAIT, max=_RETRY_MAX_WAIT),
     reraise=True,
 )
-def _retry_update(
-    ws: gspread.Worksheet, range_str: str, values: list[list[Any]]
-) -> None:
+def _retry_update(ws: gspread.Worksheet, range_str: str, values: list[list[Any]]) -> None:
     default_sheet_rate_limiter.wait_if_needed()
     _wrap_sheet_call(ws.update)(
         values=values, range_name=range_str, value_input_option="USER_ENTERED"
@@ -245,6 +242,7 @@ def _hni_to_chad_row(
         document_authors,
         "; ".join(p.evidence_ids),
         "; ".join(f"{k}={v:.2f}" for k, v in sorted(p.score_components.items())),
+        "; ".join(p.discovery_keywords),
     ]
 
 
@@ -312,9 +310,7 @@ def ensure_chad_sheet(
         logger.info("[%s] Sheet '%s' existiert bereits.", cid, sheet_title)
         return ws
     except gspread.exceptions.WorksheetNotFound:
-        ws = _retry_add_worksheet(
-            sh, title=sheet_title, rows=3000, cols=len(CHAD_HEADERS) + 2
-        )
+        ws = _retry_add_worksheet(sh, title=sheet_title, rows=3000, cols=len(CHAD_HEADERS) + 2)
         _retry_update(ws, "A1", [CHAD_HEADERS])
         logger.info(
             "[%s] Sheet '%s' neu erstellt mit %d Headers.",
@@ -333,9 +329,7 @@ def _build_col_index_map(headers: list[str]) -> dict[str, int]:
     return {h.strip().lower(): idx + 1 for idx, h in enumerate(headers)}
 
 
-def verify_or_rebuild_headers(
-    ws: gspread.Worksheet, expected: list[str]
-) -> dict[str, int]:
+def verify_or_rebuild_headers(ws: gspread.Worksheet, expected: list[str]) -> dict[str, int]:
     """
     Prueft Spalte 1 auf die erwarteten Headers.
     Wenn mismatch: ueberschreibt Zeile 1 mit ``expected``.
@@ -478,6 +472,98 @@ def upsert_single_hni(
     return (result["added"] + result["updated"]) > 0
 
 
+def update_contact_fields(
+    profiles: list[HNIProfile],
+    *,
+    spreadsheet_id: str | None = None,
+    sheet_title: str = "HNI_Leads",
+    correlation_id: str | None = None,
+) -> dict[str, int]:
+    """Feldgranulares Kontakt-Update (Sheet-Projektion, kein Score-Wipe).
+
+    Schreibt NUR TEL- + EMAIL-Zellen bestehender Zeilen (Match-Key NAME|COMPANY).
+    Alle anderen Zellen (Scores, Evidence, Provenance, ...) bleiben unangetastet —
+    auch wenn das uebergebene Profil dort 0.0/leer traegt (Fast-/Backfill-Pfade
+    kennen oft nur das Telefon). DB bleibt canonical truth, Sheet ist Projektion.
+
+    Fehlende Zeilen werden NICHT angelegt (kein unvollstaendiger Insert);
+    sie kommen ueber den naechsten Voll-Export. Profile ohne Telefon UND ohne
+    E-Mail werden geskippt (nichts zu projizieren).
+    Returns: {updated, skipped, suppressed, total}
+    """
+    cid = correlation_id or str(uuid.uuid4())
+
+    # Do-Not-Contact-Gate VOR jedem Sheet-I/O (wie der Batch-Pfad).
+    profiles, suppressed_count = SuppressionList.load().filter_profiles(list(profiles))
+
+    if not profiles:
+        logger.info("[%s] update_contact_fields: 0 Profile — nichts zu tun.", cid)
+        return {"updated": 0, "skipped": 0, "suppressed": suppressed_count, "total": 0}
+
+    ws = ensure_chad_sheet(spreadsheet_id, sheet_title, correlation_id=cid)
+    col_map = verify_or_rebuild_headers(ws, CHAD_HEADERS)
+    tel_col = col_map.get("tel") or (CHAD_HEADERS.index("TEL") + 1)
+    mail_col = col_map.get("email") or (CHAD_HEADERS.index("EMAIL") + 1)
+
+    existing = _retry_get_all_values(ws)
+    data_rows = existing[1:] if len(existing) > 1 else []
+
+    key_to_row: dict[str, int] = {}
+    for idx, row in enumerate(data_rows):
+        key = _match_key_from_chad(row)
+        if key:
+            # Wie batch_upsert: letzte Zeile gewinnt (Duplikate sollten nicht
+            # existieren; beide Pfade verhalten sich identisch).
+            key_to_row[key] = idx + 2
+
+    updated = 0
+    skipped = 0
+    for p in profiles:
+        probe = _hni_to_chad_row(p, correlation_id=cid)
+        key = _match_key_from_chad(probe)
+        row_idx = key_to_row.get(key)
+        if row_idx is None:
+            skipped += 1
+            continue
+        tel = (p.kontakt_telefon or "").strip()
+        mail = (p.kontakt_email or "").strip()
+        if not tel and not mail:
+            skipped += 1
+            continue
+        if tel and mail and mail_col == tel_col + 1:
+            # Benachbarte Spalten (TEL|EMAIL): ein atomarer Range-Write
+            # statt zwei Einzel-Writes (halbe Quote, keine Halb-Zeilen).
+            _retry_update(
+                ws,
+                f"{_col_letter(tel_col)}{row_idx}:{_col_letter(mail_col)}{row_idx}",
+                [[tel, mail]],
+            )
+        else:
+            if tel:
+                _retry_update(ws, f"{_col_letter(tel_col)}{row_idx}", [[tel]])
+            if mail:
+                _retry_update(ws, f"{_col_letter(mail_col)}{row_idx}", [[mail]])
+        updated += 1
+
+    if updated:
+        time.sleep(_BATCH_DELAY_SECONDS)
+
+    logger.info(
+        "[%s] update_contact_fields: %d gesamt, %d updated, %d skippt, %d suppressed.",
+        cid,
+        len(profiles),
+        updated,
+        skipped,
+        suppressed_count,
+    )
+    return {
+        "updated": updated,
+        "skipped": skipped,
+        "suppressed": suppressed_count,
+        "total": len(profiles),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Legacy-Kompatibilitaet (DEPRECATED, nur fuer existierende Aufrufer)
 # ---------------------------------------------------------------------------
@@ -521,9 +607,7 @@ def _kuzu_hni_to_sheet_source_row(p: HNIProfile) -> dict[str, Any]:
         "liquidity_score_json": "{}",
         "quelle_url": qu,
         "entdeckt_am": p.created_at.isoformat() if p.created_at else "",
-        "zuletzt_aktualisiert": datetime.now(timezone.utc)
-        .replace(microsecond=0)
-        .isoformat(),
+        "zuletzt_aktualisiert": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         "telefon": p.kontakt_telefon or "",
         "email": p.kontakt_email or "",
         "stammkapital_eur": None,
@@ -585,9 +669,7 @@ def _index_by_register(rows: list[list[str]]) -> dict[str, int]:
     return out
 
 
-def _update_only_legacy(
-    ws: gspread.Worksheet, lead_rows: list[list[Any]]
-) -> tuple[int, int]:
+def _update_only_legacy(ws: gspread.Worksheet, lead_rows: list[list[Any]]) -> tuple[int, int]:
     existing_rows = ws.get_all_values()[1:]
     by_reg = _index_by_register(existing_rows)
     appended = 0
@@ -617,9 +699,7 @@ def run_export(
 ) -> int:
     """Legacy-Export: buyer_leads → Google Sheets (DEPRECATED, nutze batch_upsert_hni_to_sheet)."""
     if configure_logging:
-        logging.basicConfig(
-            level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
-        )
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     _ensure_credentials()
     store = get_lead_store()
     if isinstance(store, SqliteLeadStore):
@@ -657,9 +737,7 @@ def run_export(
 def run_olf_export(*, configure_logging: bool = True) -> int:
     """Exportiert alle buyer_leads mit gesetztem olf_tier in die OLF-Worksheets."""
     if configure_logging:
-        logging.basicConfig(
-            level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
-        )
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     _ensure_credentials()
     sid = get_spreadsheet_id()
     if not sid:
@@ -709,18 +787,14 @@ def run_olf_export(*, configure_logging: bool = True) -> int:
 # CLI
 # ---------------------------------------------------------------------------
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="HNI Leads → Google Sheets Export (Chad Edition)"
-    )
+    parser = argparse.ArgumentParser(description="HNI Leads → Google Sheets Export (Chad Edition)")
     parser.add_argument(
         "--mode",
         choices=("leads", "olf", "chad"),
         default="chad",
         help="chad: neues HNI_NAME|TEL|EMAIL Format; leads: Legacy-Format; olf: OLF-Pipeline",
     )
-    parser.add_argument(
-        "--sheet-name", default="HNI_Leads", help="Name des Worksheet-Tabs"
-    )
+    parser.add_argument("--sheet-name", default="HNI_Leads", help="Name des Worksheet-Tabs")
     parser.add_argument("--update-only", action="store_true")
     parser.add_argument("--min-score", type=float, default=0.0)
     parser.add_argument(
@@ -731,9 +805,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
-    logging.basicConfig(
-        level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
-    )
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     args = parse_args()
 
     if args.mode == "olf":
@@ -769,9 +841,7 @@ def main() -> int:
         try:
             profiles.append(_sqlite_row_to_hni(row))
         except Exception:
-            logger.warning(
-                "[%s] Zeile konnte nicht als HNIProfile geparst werden.", cid
-            )
+            logger.warning("[%s] Zeile konnte nicht als HNIProfile geparst werden.", cid)
 
     if not profiles:
         ws = ensure_chad_sheet(sid, args.sheet_name, correlation_id=cid)

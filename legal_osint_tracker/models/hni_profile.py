@@ -50,6 +50,10 @@ class HNIProfile(BaseModel):
 
     sources: list[str] = Field(default_factory=list)
     confidence: float = 0.0
+    # Discovery-Provenance: ueber welche Keywords/Suchpfade wurde dieser Lead
+    # gefunden (Mehrfach-Provenance moeglich; [] = unbekannt/Legacy, wird nie
+    # rueckwirkend erfunden). Union-Semantik in ``merge_profiles``.
+    discovery_keywords: list[str] = Field(default_factory=list)
     # Traceability-Vertrag: Score-Komponenten (gewichtete Beiträge, Summe =
     # confidence vor Insolvenz-Penalty), Beleg-IDs (-> source records),
     # Negativ-Evidenz (Falsifier) und offene Beleg-Lücken. Optional mit
@@ -144,5 +148,13 @@ def merge_profiles(a: HNIProfile, b: HNIProfile) -> HNIProfile:
     # eine von beiden Seiten geschlossene Lücke bleibt geschlossen). Import
     # hier (statt Modulspitze), damit models <-> pipelines zyklenfrei bleibt.
     from legal_osint_tracker.pipelines.evidence_trace import derive_missing_evidence
+    from legal_osint_tracker.pipelines.discovery_provenance import merge_discovery_keywords
 
-    return merged.model_copy(update={"missing_evidence": derive_missing_evidence(merged)})
+    merged_kw = merged.model_copy(
+        update={
+            "discovery_keywords": merge_discovery_keywords(
+                a.discovery_keywords, b.discovery_keywords
+            )
+        }
+    )
+    return merged_kw.model_copy(update={"missing_evidence": derive_missing_evidence(merged_kw)})

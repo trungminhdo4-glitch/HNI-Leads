@@ -145,7 +145,7 @@ def test_malformed_contract_json_reads_empty() -> None:
 def test_export_row_carries_contract_and_keeps_key_positions() -> None:
     """Export: 18 Spalten, Belege/Komponenten hinten, Match-Key (14/15) stabil."""
     row = _full_row(_contract_profile(), OLFTier.HOT)
-    assert len(row) == 18
+    assert len(row) == 19
     assert row[14] == "HRB 999 B"  # Register-Nr-Position unveraendert
     assert str(row[15]).startswith("2026-09-01")  # Erstellt-Position unveraendert
     assert "handelsregister" in row[16] and "bundesanzeiger" in row[16]
