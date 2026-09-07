@@ -1,4 +1,18 @@
 
+### 2026-09-07 22:30 - feat(deploy): Security-First Netcup Containerization, STOP vor Server-Mutation (muse-spark)
+| Feld | Wert |
+|---|---|
+| Agent | opencode (muse-spark) |
+| Task | HNI/Netcup-Mission: AUDIT→CLASSIFY→REMEDIATE→TEST→CONTAINERIZE→SECURITY TEST→(DEPLOY abgebrochen). Baseline live verifiziert (Branch agent/olf-evidence-persistence, HEAD b2c507c, clean, Remote PRIVATE). Exposure-Audit redacted: 106 Commits/779 Blobs, keine Real-Secrets (nur SCREAMING_SNAKE-Platzhalter in .env.example/History), kein .env/.db/.csv/.xlsx je getrackt, PII nur synthetische Fixtures + 3 erklaerte False-Positives. Remediation: .gitignore (§10-Patterns), HNI_LOG_DIR-Override (einziger Code-Change), Dockerfile (3.12-slim, non-root, baked Safe-Settings, Offline-Default), .dockerignore, compose (read_only/cap_drop/no-ports), container.env.example (klassifiziert), NETCUP.md, 11 Container-Contract-Tests. Suite 508 passed + 1 skipped. git-archive-Proof PASS (269→152 Context-Files). Server-Phase per Owner-Entscheid NICHT ausgefuehrt (SERVER_IDENTITY_AMBIGUOUS, Deploy-Dir /opt/hni-leads vorgemerkt). |
+| Dateien modifiziert | NEU: `Dockerfile`, `.dockerignore`, `deploy/compose.yaml`, `deploy/container.env.example`, `deploy/NETCUP.md`, `deploy/docker-healthcheck.py`, `tests/test_container_contract.py` (11). ERWEITERT: `.gitignore` (+.env.*/key-material/sqlite/exports/tmp/cache/credentials/sessions/venv), `legal_osint_tracker/logging_setup.py` (+HNI_LOG_DIR, Default unveraendert). |
+| Tests | 497 passed + 1 skipped → **508 passed + 1 skipped** (+11 Contract), 0 failures. py_compile OK. `git diff --cached --check` sauber. |
+| Live-Read-Only | Kein `.env`-Read (eigene Permission-Rule respektiert; nur Key-Namen + Shape-Metadaten), keine Buyer-DB geoeffnet, kein Live-Scraping, keine Sheet-Mutation, kein Docker-Host vorhanden (Build/Audit auf Server verlagert, bewiesen via Contract-Tests + Archive-Proof). Kein SSH/Server-Kontakt (kein Ziel bekannt). `D:\agent-platform` unangetastet. |
+| Konvention-Check | OK: explizites Staging (9 Pfade, kein `git add .`), 1 writable Domain + deren Deployment-Dateien, keine fremden Repos/Container/Ports angefasst, keine Secrets in Terminal/Report/Logs (nur RULE/FILE/LINE-Metadaten). |
+| Git | Branch `agent/olf-evidence-persistence`. Commit `6b1029b` (containerization). KEIN Push (owner-gated). Bundle folgt. |
+| Sub-Agent Findings | Keine Subagenten (Single-Track Security-Audit; alle Befunde selbst verifiziert: Pickaxe NobilisTech33/ghp_=absent, Hash-Vergleich .env.example=Finding-Blob, Charset-Analyse upper+special=Platzhalter). |
+| Ergebnis | PARTIAL-OK — Audit/Remediation/Containerisierung/Tests PASS, DEPLOY offen (Owner-Gate: SSH-Ziel + Preflight + Server-Build/Audit/Smoke). |
+| Follow-up (offen) | (1) Owner nennt SSH-Alias/host → Preflight READ-ONLY (§19) → Artifact-Transfer (§12) → Server-Build + Image-Audit (§28/29) → Start/Smoke/Restart (§32-34) → Resource-Limits nach Messung (§25) → Report-Update. (2) Owner-Push (PRIVATE-Verify, owner-gated). (3) Dependency-Pins/Lockfile (kein Scanner verfuegbar, ehrliche Limitation). (4) Echte Buyer-DB NICHT migrieren (separates Gate). |
+
 ### 2026-09-07 21:30 - feat(provenance+yield): Intelligence Learning Readiness Run (muse-spark)
 | Feld | Wert |
 |---|---|
