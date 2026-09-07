@@ -5,6 +5,10 @@ Regelbasierte Freitext-Hinweise und ``Typ``-Spalte für OLF-Sheets (ohne LLM).
 from __future__ import annotations
 
 from legal_osint_tracker.models.hni_profile import HNIProfile
+from legal_osint_tracker.pipelines.evidence_trace import (
+    derive_evidence_ids,
+    derive_missing_evidence,
+)
 
 
 def primary_source_url(p: HNIProfile) -> str:
@@ -15,11 +19,38 @@ def primary_source_url(p: HNIProfile) -> str:
     return p.impressum_url or ""
 
 
+_MISSING_LABELS = {
+    "telefon": "Telefon",
+    "email": "E-Mail",
+    "quelle": "Quelle",
+    "register_nr": "Register-Nr",
+}
+
+
+def traceability_suffix(p: HNIProfile) -> str:
+    """Kompakter Beleg-Anhang für die Sheet-Spalte 'Hinweis'.
+
+    Zählt rückverfolgbare Belege und benennt offene Lücken — rein aus dem
+    Profil abgeleitet (kein IO), damit der Broker pro Zeile sieht, ob ein
+    Anruf durch Belege gedeckt ist. Enthält nie 'None'.
+    """
+    n = len(derive_evidence_ids(p))
+    parts = [f"Belege: {n}"]
+    missing = derive_missing_evidence(p)
+    if missing:
+        parts.append("fehlt: " + ", ".join(_MISSING_LABELS.get(m, m) for m in missing))
+    return " · " + " · ".join(parts)
+
+
 class HinweisGenerator:
     """Generiert Spalte „Hinweis“ und liefert den Anzeige-``Typ``-String."""
 
     def generate(self, profile: HNIProfile) -> str:
         """Regelbasierter Freitext für Sheet-Spalte 'Hinweis'. Kein LLM."""
+        return f"{self._base_hint(profile)}{traceability_suffix(profile)}"
+
+    def _base_hint(self, profile: HNIProfile) -> str:
+        """Fachlicher Hinweistext ohne Traceability-Anhang (Historie/Tests)."""
         p = profile
         if p.exit_value_eur and p.exit_event:
             mio = p.exit_value_eur / 1_000_000.0

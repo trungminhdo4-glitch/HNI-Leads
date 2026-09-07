@@ -50,6 +50,14 @@ class HNIProfile(BaseModel):
 
     sources: list[str] = Field(default_factory=list)
     confidence: float = 0.0
+    # Traceability-Vertrag: Score-Komponenten (gewichtete Beiträge, Summe =
+    # confidence vor Insolvenz-Penalty), Beleg-IDs (-> source records),
+    # Negativ-Evidenz (Falsifier) und offene Beleg-Lücken. Optional mit
+    # Defaults -> rückwärtskompatibel (keine DB-Migration nötig, rein in-memory).
+    score_components: dict[str, float] = Field(default_factory=dict)
+    evidence_ids: list[str] = Field(default_factory=list)
+    contradicting_evidence: list[str] = Field(default_factory=list)
+    missing_evidence: list[str] = Field(default_factory=list)
     # BA-Intent 0–1; OLF-Tier-String (HOT/WARM/POOL/DISCARD) nach Klassifikation
     ba_intent_score: float = 0.0
     olf_tier: Optional[str] = None
@@ -88,7 +96,11 @@ def merge_profiles(a: HNIProfile, b: HNIProfile) -> HNIProfile:
                 out.append(x)
         return out
 
-    return HNIProfile(
+    def _merge_components(x: dict[str, float], y: dict[str, float]) -> dict[str, float]:
+        keys = set(x) | set(y)
+        return {k: max(float(x.get(k, 0.0)), float(y.get(k, 0.0))) for k in keys}
+
+    merged = HNIProfile(
         entity_type=a.entity_type,
         name=a.name or b.name,
         register_nr=a.register_nr or b.register_nr,
@@ -117,8 +129,20 @@ def merge_profiles(a: HNIProfile, b: HNIProfile) -> HNIProfile:
         entity_subtype=a.entity_subtype or b.entity_subtype,
         sources=_dedupe_preserve([*a.sources, *b.sources]),
         confidence=max(a.confidence, b.confidence),
+        score_components=_merge_components(a.score_components, b.score_components),
+        evidence_ids=_dedupe_preserve([*a.evidence_ids, *b.evidence_ids]),
+        contradicting_evidence=_dedupe_preserve(
+            [*a.contradicting_evidence, *b.contradicting_evidence]
+        ),
+        missing_evidence=[],
         ba_intent_score=max(a.ba_intent_score, b.ba_intent_score),
         olf_tier=_better_olf_tier(a.olf_tier, b.olf_tier),
         risk_score=max(a.risk_score, b.risk_score),
         created_at=min(a.created_at, b.created_at),
     )
+    # Lücken aus dem VEREINTEN Kontakt-/Quellenstand neu ableiten (kein Union:
+    # eine von beiden Seiten geschlossene Lücke bleibt geschlossen). Import
+    # hier (statt Modulspitze), damit models <-> pipelines zyklenfrei bleibt.
+    from legal_osint_tracker.pipelines.evidence_trace import derive_missing_evidence
+
+    return merged.model_copy(update={"missing_evidence": derive_missing_evidence(merged)})
