@@ -94,3 +94,24 @@ def test_exporter_writes_priority_order(mock_gc: MagicMock) -> None:
     args, _kw = ws.append_rows.call_args
     names = [row[0] for row in args[0]]
     assert names == ["MitTel", "OhneTel"]
+
+
+def test_discovery_keywords_do_not_change_call_order() -> None:
+    """Audit-Entscheid (Phase C): Keyword-Yield bleibt aus der Lead-Prioritaet.
+
+    Begruendung: Yield beschreibt die Acquisition-Strategie (Netz), nicht den
+    einzelnen Lead (Fisch). Ein HOT-Lead aus einem schwachen Keyword darf
+    nicht hinter einen POOL-Lead aus einem starken Keyword fallen; zudem
+    wuerde Prioritaet-nach-Keyword spaetere Outcome-Labels zirkulaer
+    verfaelschen (welche Leads ueberhaupt angerufen werden).
+    """
+    from legal_osint_tracker.pipelines.call_priority import sort_for_call
+
+    weak_kw_hot = _p("Stark", confidence=0.9, discovery_keywords=["Schwach-KW"])
+    strong_kw_pool = _p("Schwach", confidence=0.5, discovery_keywords=["Stark-KW", "Top-KW"])
+    assert call_priority_key(weak_kw_hot) < call_priority_key(strong_kw_pool)
+    assert sort_for_call([strong_kw_pool, weak_kw_hot])[0].name == "Stark"
+    # Identische Leads bis auf Keywords: gleiche Prioritaet (Name entscheidet).
+    twin_a = _p("Gleich", confidence=0.7, discovery_keywords=["A"])
+    twin_b = _p("Gleich", confidence=0.7, discovery_keywords=["B", "C"])
+    assert call_priority_key(twin_a) == call_priority_key(twin_b)

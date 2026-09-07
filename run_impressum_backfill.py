@@ -15,7 +15,7 @@ sys.path.insert(0, str(_THIS_DIR))
 
 from legal_osint_tracker.models.lead_store import _sqlite_row_to_hni
 from legal_osint_tracker.sources.impressum_scraper import ImpressumScraper
-from export_to_sheets import upsert_single_hni
+from export_to_sheets import update_contact_fields, upsert_single_hni
 
 logger = logging.getLogger(__name__)
 
@@ -27,12 +27,8 @@ def _parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Impressum-Backfill")
     p.add_argument("--all", action="store_true", help="Alle Leads ohne Telefon scrapen")
     p.add_argument("--limit", type=int, default=0, help="Max. Anzahl (0 = alle)")
-    p.add_argument(
-        "--real-time-sheet", action="store_true", help="Sofortiger Sheet-Upsert pro HNI"
-    )
-    p.add_argument(
-        "--dry-run", action="store_true", help="Nur anzeigen, nicht schreiben"
-    )
+    p.add_argument("--real-time-sheet", action="store_true", help="Sofortiger Sheet-Upsert pro HNI")
+    p.add_argument("--dry-run", action="store_true", help="Nur anzeigen, nicht schreiben")
     return p.parse_args()
 
 
@@ -132,7 +128,12 @@ def main() -> int:
                     conn2.close()
                     if fresh:
                         hni = _sqlite_row_to_hni(_sqlite_row_to_dict(fresh))
-                        upsert_single_hni(hni, sheet_title="HNI_Leads")
+                        # Projektion zuerst: nur TEL/EMAIL-Zellen (DB bleibt
+                        # canonical truth, Scores/Evidence unangetastet).
+                        # Fehlt die Zeile im Sheet, Voll-Upsert aus DB-Wahrheit.
+                        res = update_contact_fields([hni], sheet_title="HNI_Leads")
+                        if res.get("updated", 0) == 0:
+                            upsert_single_hni(hni, sheet_title="HNI_Leads")
                 except Exception:
                     logger.exception("Sheet-Upsert fehlgeschlagen fuer %s", firmenname)
         else:
@@ -160,14 +161,10 @@ def main() -> int:
         time.sleep(_REQUEST_DELAY_SECONDS)
 
     print()
-    print(
-        f"FERTIG: {found_count} Telefon, {unresolved_count} UNRESOLVED, {error_count} Fehler"
-    )
+    print(f"FERTIG: {found_count} Telefon, {unresolved_count} UNRESOLVED, {error_count} Fehler")
     return 0
 
 
 if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
-    )
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     raise SystemExit(main())
