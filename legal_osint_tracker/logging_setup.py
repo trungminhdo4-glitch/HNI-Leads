@@ -1,9 +1,10 @@
-"""Zentrale Datei-Logs unter ``legal_osint_berlin/logs/`` (RotatingFileHandler + JSON)."""
+"""Zentrale Datei-Logs (RotatingFileHandler + JSON). Default ``logs/`` im Paket-Root, via ``HNI_LOG_DIR`` umleitbar (Container)."""
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import uuid
 from collections.abc import MutableMapping
 from datetime import datetime, timezone
@@ -38,9 +39,7 @@ class CompanyContextAdapter(logging.LoggerAdapter):
     def process(
         self, msg: str, kwargs: MutableMapping[str, Any]
     ) -> tuple[str, MutableMapping[str, Any]]:
-        extra_src = (
-            kwargs.get("extra", {}) if isinstance(kwargs.get("extra"), dict) else {}
-        )
+        extra_src = kwargs.get("extra", {}) if isinstance(kwargs.get("extra"), dict) else {}
         merged = {
             "correlation_id": get_correlation_id(),
             "company": self.extra.get("company", "") if self.extra else "",
@@ -71,16 +70,24 @@ class _JsonFormatter(logging.Formatter):
         return json.dumps(obj, ensure_ascii=False, default=str)
 
 
+def _resolve_log_dir() -> Path:
+    """Log-Verzeichnis: ``HNI_LOG_DIR`` (Container/Volume) oder Default ``logs/`` im Paket-Root."""
+    override = os.environ.get("HNI_LOG_DIR", "").strip()
+    if override:
+        return Path(override)
+    return _PROJECT_ROOT / "logs"
+
+
 def ensure_project_file_logging() -> None:
     """
-    Legt ``logs/`` an und hängt einen RotatingFileHandler (5 MB, 3 Backups)
+    Legt das Log-Verzeichnis an und hängt einen RotatingFileHandler (5 MB, 3 Backups)
     PLUS einen JSON-RotatingFileHandler (5 MB, 3 Backups) am Root-Logger.
     Idempotent: wiederholte Aufrufe fügen keine zweiten Handler hinzu.
     """
     root = logging.getLogger()
 
     if not getattr(root, _LOG_FLAG, False):
-        log_dir = _PROJECT_ROOT / "logs"
+        log_dir = _resolve_log_dir()
         log_dir.mkdir(parents=True, exist_ok=True)
 
         path = log_dir / "legal_osint.log"
@@ -90,14 +97,12 @@ def ensure_project_file_logging() -> None:
             backupCount=3,
             encoding="utf-8",
         )
-        fh.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-        )
+        fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         root.addHandler(fh)
         setattr(root, _LOG_FLAG, True)
 
     if not getattr(root, _JSON_FLAG, False):
-        log_dir = _PROJECT_ROOT / "logs"
+        log_dir = _resolve_log_dir()
         log_dir.mkdir(parents=True, exist_ok=True)
 
         json_path = log_dir / "legal_osint.jsonl"

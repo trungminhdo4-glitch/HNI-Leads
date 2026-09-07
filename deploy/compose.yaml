@@ -1,0 +1,43 @@
+# HNI Leads — gehärtetes One-Shot-Compose (Batch-CLI, keine Ports, kein Daemon).
+# Hinweise:
+# - Build-Kontext ist das Repo-Root (..), NICHT der Windows-Workspace (siehe NETCUP.md:
+#   Transfer via `git archive <verified-HEAD>`).
+# - `container.env` liegt NUR auf dem Server (0600, ausserhalb von Git), Vorlage:
+#   deploy/container.env.example. Fehlt sie, startet der Container mit sicheren
+#   Offline-Defaults (Sheets/Proxy deaktiviert).
+# - Resource-Limits werden nach der Server-Smoke-Messung gesetzt (§25), keine Fantasiewerte.
+# - restart: "no" — Batch-Container, kein Daemon. Autostart nur falls Serverstandard
+#   (dann projektspezifisch aendern, keine globale Architektur).
+
+name: hni-leads
+
+services:
+  hni-run:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: hni-leads:${HNI_IMAGE_TAG:-local}
+    container_name: hni-leads-run
+    user: "10000:10000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # KEINE ports, KEIN network_mode: host, KEIN privileged, KEIN Docker-Socket.
+    env_file:
+      - path: ./container.env
+        required: false
+    environment:
+      TZ: Europe/Berlin
+    volumes:
+      - hni-state:/app/state
+    restart: "no"
+    # Default-CMD aus dem Image: `--help` (sicherer Smoke, keine Acquisition).
+    # Echte Runs ueberschreiben command explizit, z.B.:
+    # command: ["python", "/app/run_discovery_v3.py", "--schlagwort", "Projektentwicklung", "--fast"]
+
+volumes:
+  hni-state:

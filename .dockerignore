@@ -1,0 +1,85 @@
+# HNI Leads — restriktiver Docker Build Context (§11).
+# Alles, was je ein Secret, PII/Lead-Daten oder lokale State enthalten kann, bleibt draussen.
+# Test-Fixtures sind synthetisch, werden im Production-Image aber nicht gebraucht -> draussen.
+
+# VCS / CI
+.git
+.github
+.gitignore
+
+# Secrets & Credentials (niemals ins Image)
+.env
+.env.*
+!.env.example
+deploy/container.env
+*.server.env
+credentials/
+secrets/
+credentials.json
+*service-account*.json
+*service*.json
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Lokale State & Daten (niemals ins Image)
+*.db
+*.sqlite
+*.sqlite3
+*.kuzu
+*.csv
+*.xlsx
+data/
+exports/
+logs/
+tmp/
+cache/
+browser-data/
+sessions/
+cookies/
+backups/
+
+# Debug-/Captcha-Artefakte (teilweise getrackt, nie ins Image)
+scripts/captcha_*
+scripts/diagnose_*
+scripts/live_*
+scripts/test_*
+ba_debug.html
+tr_*.html
+debug_*.png
+debug_*.html
+captcha_*.png
+*.wav
+e2e_results.json
+
+# Dev-/Test-Tooling (Production braucht es nicht)
+tests/
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.coverage
+*.egg-info/
+dist/
+build/
+.vscode/
+.idea/
+.claude/
+Makefile
+run_overnight_hni.ps1
+smoke_test.py
+smoke_test_e2e.py
+
+# Doku & Logs (kein Runtime-Wert; AGENT_LOG nie ins Image)
+*.md
+!README.md
+*.log
+*.bundle
+
+# Deploy-Doku gehoert auf den Server/das Repo, nicht ins Image (Healthcheck bleibt)
+deploy/compose.yaml
+deploy/NETCUP.md
+deploy/container.env.example
