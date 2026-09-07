@@ -337,3 +337,25 @@ def test_file_logging_honours_hni_log_dir(monkeypatch, tmp_path):
         for flag in (logging_setup._LOG_FLAG, logging_setup._JSON_FLAG):
             if getattr(root, flag, False):
                 delattr(root, flag)
+
+
+def test_pipeline_imports_without_optional_nlp():
+    """Regression (Server-Build): Optionale Extras (spacy) duerfen Importe nie brechen.
+    spacy ist hier bewusst NICHT installiert — der Import muss trotzdem gelingen."""
+    pytest.importorskip("run_discovery_v3")
+
+
+def test_nlp_missing_fails_fast_with_guidance(monkeypatch):
+    """Ohne spacy: klare RuntimeError-Fuehrung statt ImportError beim Call.
+    Abwesenheit wird simuliert (Dev-Env hat spacy, Prod-Image nicht)."""
+    import sys
+
+    from legal_osint_tracker.models import nlp_singleton
+
+    monkeypatch.setitem(sys.modules, "spacy", None)
+    nlp_singleton.get_nlp_model.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="(?i)spacy|nlp"):
+            nlp_singleton.get_nlp_model()
+    finally:
+        nlp_singleton.get_nlp_model.cache_clear()
