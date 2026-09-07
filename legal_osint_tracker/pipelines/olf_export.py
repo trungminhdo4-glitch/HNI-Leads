@@ -51,6 +51,8 @@ def _hidden_vals(p: HNIProfile, tier: OLFTier) -> list[str]:
         p.linkedin_url or "",
         p.register_nr or "",
         er_s,
+        "; ".join(p.evidence_ids),
+        "; ".join(f"{k}={v:.2f}" for k, v in sorted(p.score_components.items())),
     ]
 
 
@@ -125,6 +127,8 @@ class OLFExporter:
             "LinkedIn-Suche",
             "Register-Nr",
             "Erstellt",
+            "Beleg-IDs",
+            "Score-Komponenten",
         ]
 
         for key in ("hot", "warm", "pool"):
@@ -187,7 +191,7 @@ class OLFExporter:
                                         "sheetId": sheet_id,
                                         "dimension": "COLUMNS",
                                         "startIndex": 5,
-                                        "endIndex": 16,
+                                        "endIndex": 18,
                                     },
                                     "properties": {"hiddenByUser": True},
                                     "fields": "hiddenByUser",

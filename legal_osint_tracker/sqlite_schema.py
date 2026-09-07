@@ -65,6 +65,10 @@ def ensure_buyer_leads_hni_profile_columns(db_path: Path | str) -> None:
             ("hni_trust_score", "INTEGER"),
             ("discovered_emails", "TEXT"),
             ("document_authors", "TEXT"),
+            ("score_components_json", "TEXT"),
+            ("evidence_ids_json", "TEXT"),
+            ("contradicting_evidence_json", "TEXT"),
+            ("missing_evidence_json", "TEXT"),
         ):
             if col in have:
                 continue

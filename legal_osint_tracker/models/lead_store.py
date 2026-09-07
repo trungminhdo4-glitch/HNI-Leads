@@ -32,6 +32,38 @@ def _parse_created_at(raw: str | None) -> datetime:
         return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def _parse_json_str_list(raw: Any) -> list[str]:
+    """Best-effort JSON-Liste (Evidence-IDs, Falsifier, Luecken)."""
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(str(raw))
+    except json.JSONDecodeError:
+        return []
+    if isinstance(parsed, list):
+        return [str(x) for x in parsed]
+    return []
+
+
+def _parse_json_float_dict(raw: Any) -> dict[str, float]:
+    """Best-effort JSON-Dict (Score-Komponenten)."""
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(str(raw))
+    except json.JSONDecodeError:
+        return {}
+    if isinstance(parsed, dict):
+        out: dict[str, float] = {}
+        for k, v in parsed.items():
+            try:
+                out[str(k)] = float(v)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                continue
+        return out
+    return {}
+
+
 def _sqlite_row_to_hni(row: dict[str, Any]) -> HNIProfile:
     """Rekonstruiert ein HNIProfile aus einer buyer_leads-Zeile (best effort)."""
     et_raw = (row.get("entity_type") or "juristische_person") or "juristische_person"
@@ -67,6 +99,10 @@ def _sqlite_row_to_hni(row: dict[str, Any]) -> HNIProfile:
         ba_intent_score=float(row.get("ba_intent_score") or 0.0),
         olf_tier=row.get("olf_tier"),
         risk_score=float(row.get("risk_score") or 0.0),  # Backlog #28
+        score_components=_parse_json_float_dict(row.get("score_components_json")),
+        evidence_ids=_parse_json_str_list(row.get("evidence_ids_json")),
+        contradicting_evidence=_parse_json_str_list(row.get("contradicting_evidence_json")),
+        missing_evidence=_parse_json_str_list(row.get("missing_evidence_json")),
         exit_value_eur=row.get("exit_value_eur"),
         exit_event=row.get("exit_event"),
         company_affiliation=row.get("company_affiliation"),
@@ -110,6 +146,11 @@ class SqliteLeadStore(LeadStore):
             raise FileNotFoundError(f"DB nicht gefunden: {self._db_path}")
         ensure_buyer_leads_hni_profile_columns(self._db_path)
         now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        # Leere Vertragsfelder -> None, damit COALESCE den Bestand behaelt.
+        sc_json = json.dumps(lead.score_components, ensure_ascii=True) if lead.score_components else None
+        ev_json = json.dumps(lead.evidence_ids, ensure_ascii=True) if lead.evidence_ids else None
+        ce_json = json.dumps(lead.contradicting_evidence, ensure_ascii=True) if lead.contradicting_evidence else None
+        me_json = json.dumps(lead.missing_evidence, ensure_ascii=True) if lead.missing_evidence else None
         # liquidity_score_json ist NOT NULL im Basis-Schema — Default '{}' beim Insert.
         with sqlite3.connect(self._db_path) as conn:
             conn.execute(
@@ -119,8 +160,10 @@ class SqliteLeadStore(LeadStore):
                     confidence, luxury_score, ba_intent_score, risk_score,
                     entity_type, insolvenz_flag, olf_tier,
                     email, telefon, impressum_url,
-                    entdeckt_am, zuletzt_aktualisiert
-                ) VALUES (?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    entdeckt_am, zuletzt_aktualisiert,
+                    score_components_json, evidence_ids_json,
+                    contradicting_evidence_json, missing_evidence_json
+                ) VALUES (?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(register_nr) DO UPDATE SET
                     firmenname=COALESCE(NULLIF(excluded.firmenname, ''), buyer_leads.firmenname),
                     liquidity_score=COALESCE(excluded.liquidity_score, buyer_leads.liquidity_score),
@@ -134,7 +177,11 @@ class SqliteLeadStore(LeadStore):
                     email=COALESCE(NULLIF(excluded.email, ''), buyer_leads.email),
                     telefon=COALESCE(NULLIF(excluded.telefon, ''), buyer_leads.telefon),
                     impressum_url=COALESCE(NULLIF(excluded.impressum_url, ''), buyer_leads.impressum_url),
-                    zuletzt_aktualisiert=excluded.zuletzt_aktualisiert
+                    zuletzt_aktualisiert=excluded.zuletzt_aktualisiert,
+                    score_components_json=COALESCE(excluded.score_components_json, buyer_leads.score_components_json),
+                    evidence_ids_json=COALESCE(excluded.evidence_ids_json, buyer_leads.evidence_ids_json),
+                    contradicting_evidence_json=COALESCE(excluded.contradicting_evidence_json, buyer_leads.contradicting_evidence_json),
+                    missing_evidence_json=COALESCE(excluded.missing_evidence_json, buyer_leads.missing_evidence_json)
                 """,
                 (
                     lead.register_nr or lead.name,
@@ -152,6 +199,10 @@ class SqliteLeadStore(LeadStore):
                     lead.impressum_url or "",
                     lead.created_at.isoformat() if lead.created_at else now_iso,
                     now_iso,
+                    sc_json,
+                    ev_json,
+                    ce_json,
+                    me_json,
                 ),
             )
             conn.commit()

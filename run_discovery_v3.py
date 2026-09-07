@@ -343,6 +343,10 @@ def upsert_buyer_leads_v3(
         risk_score_for_upsert: Optional[float] = row_data[8] if len(row_data) > 8 else None
         last_news_check_iso: Optional[str] = row_data[9] if len(row_data) > 9 else None
         lux_sig = json.dumps(hni.luxury_signals, ensure_ascii=True) if hni.luxury_signals else ""
+        sc_json = json.dumps(hni.score_components, ensure_ascii=True) if hni.score_components else None
+        ev_json = json.dumps(hni.evidence_ids, ensure_ascii=True) if hni.evidence_ids else None
+        ce_json = json.dumps(hni.contradicting_evidence, ensure_ascii=True) if hni.contradicting_evidence else None
+        me_json = json.dumps(hni.missing_evidence, ensure_ascii=True) if hni.missing_evidence else None
         insol_i = 1 if hni.insolvenz_flag else 0
         imp_url = (
             getattr(company, "impressum_url", None) or getattr(hni, "impressum_url", None) or ""
@@ -389,6 +393,10 @@ def upsert_buyer_leads_v3(
                 document_authors,
                 imp_url,
                 last_news_check_iso,
+                sc_json,
+                ev_json,
+                ce_json,
+                me_json,
             )
         )
     if dry_run:
@@ -406,8 +414,9 @@ def upsert_buyer_leads_v3(
                 olf_tier, ba_intent_score,
                 exit_value_eur, exit_event, company_affiliation, role, hinweis, entity_subtype, risk_score,
                 is_natural_person, asset_holding_company, luxury_buyer_signal, hni_trust_score,
-                discovered_emails, document_authors, impressum_url, last_news_check
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                discovered_emails, document_authors, impressum_url, last_news_check,
+                score_components_json, evidence_ids_json, contradicting_evidence_json, missing_evidence_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(register_nr) DO UPDATE SET
                 firmenname=excluded.firmenname,
                 geschaeftsfuehrer=COALESCE(excluded.geschaeftsfuehrer, buyer_leads.geschaeftsfuehrer),
@@ -446,7 +455,11 @@ def upsert_buyer_leads_v3(
                 discovered_emails=COALESCE(excluded.discovered_emails, buyer_leads.discovered_emails),
                 document_authors=COALESCE(excluded.document_authors, buyer_leads.document_authors),
                 impressum_url=COALESCE(excluded.impressum_url, buyer_leads.impressum_url),
-                last_news_check=COALESCE(excluded.last_news_check, buyer_leads.last_news_check)
+                last_news_check=COALESCE(excluded.last_news_check, buyer_leads.last_news_check),
+                score_components_json=COALESCE(excluded.score_components_json, buyer_leads.score_components_json),
+                evidence_ids_json=COALESCE(excluded.evidence_ids_json, buyer_leads.evidence_ids_json),
+                contradicting_evidence_json=COALESCE(excluded.contradicting_evidence_json, buyer_leads.contradicting_evidence_json),
+                missing_evidence_json=COALESCE(excluded.missing_evidence_json, buyer_leads.missing_evidence_json)
             """,
             sql_rows,
         )
