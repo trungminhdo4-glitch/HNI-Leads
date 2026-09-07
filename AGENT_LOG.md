@@ -265,3 +265,11 @@ Eine engineering-Schleife: Apollo-Operator-Readiness-Verifier.
 | Git | HNI: 1 Commit bb4932 auf Branch gent/opus48/20260623-hni-optimization-wave24. Apollo: 1 Commit d029154 auf Branch gent/fable5/20260613-run5-apollo-pii-guard. anti_bot outer: 2 Commits (4be6a32 AGENTS.md, 3ac1ec9 submodule bump) auf main. scripts: 1 Commit 817319 auf main. KEIN Push (Owner-Gate). |
 | Ergebnis | OK — 10/10 Runbook-Steps gruen, 0 Hash-Drift auf CSV, alle Tests gruen, PROD-Backfill erfolgreich, kein Secret-Leak. Owner-Gates offen: HNI Apollo-Import-Execute (Quality-Gate 5+email_q 50+, Owner-Sign-off), Impressum-Backfill (externe Calls noetig, blocked). |
 
+### 2026-09-07 - Portfolio-Rotation: Score-Erhalt + Evidence-Export + Call-Prioritaet (opencode)
+| Feld | Wert |
+|---|---|
+| Agent | opencode |
+| Task | AUTONOMOUS PORTFOLIO ROTATION RUN: Fresh-Discovery (68 kanonische Projekte) -> legal_osint_berlin gewaehlt (Value-Thesis: einziger zahlender Consumer + 448-Test-Basis + Evidence-Luecken). 5 lokale Commits auf Branch agent/olf-evidence-persistence, kein Push (Owner-Gate). |
+| Commits | ccccd47 (store NULLIF-0.0) + 3372f11 (CHAD Evidence-Spalten 20) + 59ad694 (v3 preserve_scores-Flag + to_write-Carry) + 8b96be9 (Preserve-Insolvenz-Tier-Drop + NULLIF-Symmetrie) + 41b086a (Call-Prioritaet). |
+| Tests | 448 passed/1 skipped -> 468 passed/1 skipped (+20 neue). Lanes: 8/8, 5/5, 4/4, 6/6, 37/37, Full-Suite 463+5 gruen. Falsifier: 3 Hypothesen bestaetigt (Numerik-Wipe, Skip-BA-Wipe HOT->DISCARD per E2E, HOT-Zombie), 2 verworfen (OLF-Dedup-Gate verhaltensneutral, TZ-Mix konsistent-naiv). |
+| Ergebnis | OK: DB-UPSERTs nicht-destruktiv (Scores/Tier/Evidence ueberleben scorelose Reimports), Broker sieht Evidence auf beiden Sheets, OLF-Buckets in Anruf-Reihenfolge. Kein Secret-Read (.env/buyer_leads.db unangetastet), nur tmp-DBs/Mocks. |
