@@ -1,5 +1,5 @@
 """
-OLF-Export: Ziel-Spalten A–P (sichtbar A–E), drei Worksheets HOT/WARM/POOL.
+OLF-Export: Ziel-Spalten A–R (sichtbar A–E), drei Worksheets HOT/WARM/POOL.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def _hidden_vals(p: HNIProfile, tier: OLFTier) -> list[str]:
 
 
 def _full_row(p: HNIProfile, tier: OLFTier) -> list[Any]:
-    """Eine Zeile A–P."""
+    """Eine Zeile A–R."""
     vis = [fn(p) for _, fn in _VISIBLE_COLS]
     return vis + _hidden_vals(p, tier)
 

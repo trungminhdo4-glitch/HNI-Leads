@@ -73,6 +73,8 @@ CHAD_HEADERS: list[str] = [
     "TRUST_SCORE",
     "DISCOVERED_EMAILS",
     "DOCUMENT_AUTHORS",
+    "Beleg-IDs",
+    "Score-Komponenten",
 ]
 
 # Kompatibilitaets-HEADERS (alte Export-API)
@@ -241,6 +243,8 @@ def _hni_to_chad_row(
         trust_score,
         discovered_emails,
         document_authors,
+        "; ".join(p.evidence_ids),
+        "; ".join(f"{k}={v:.2f}" for k, v in sorted(p.score_components.items())),
     ]
 
 
@@ -263,6 +267,17 @@ def _match_key_from_chad(row: list[Any]) -> str:
     name = str(row[0] or "").strip().lower()
     company = str(row[1] or "").strip().lower()
     return f"{name}|{company}"
+
+
+def _col_letter(n: int) -> str:
+    """1-basierter Spaltenindex -> A1-Notation (1=A ... 20=T, 27=AA)."""
+    if n < 1:
+        raise ValueError(f"Ungueltiger Spaltenindex: {n}")
+    letters = ""
+    while n:
+        n, rest = divmod(n - 1, 26)
+        letters = chr(65 + rest) + letters
+    return letters
 
 
 # ---------------------------------------------------------------------------
@@ -416,7 +431,7 @@ def batch_upsert_hni_to_sheet(
             added += 1
 
     for row_idx, row_data in to_update:
-        range_str = f"A{row_idx}:R{row_idx}"
+        range_str = f"A{row_idx}:{_col_letter(len(CHAD_HEADERS))}{row_idx}"
         _retry_update(ws, range_str, [row_data])
 
     if to_append:

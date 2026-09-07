@@ -1,4 +1,4 @@
-"""OLF-Sheet-Export (Mock gspread, Spalten A–P, HOT-Fett, Idempotenz)."""
+"""OLF-Sheet-Export (Mock gspread, Spalten A–R, HOT-Fett, Idempotenz)."""
 
 from __future__ import annotations
 
