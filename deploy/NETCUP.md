@@ -64,35 +64,44 @@ docker build -t hni-leads:<COMMIT-12> .
 docker history --no-trunc hni-leads:<COMMIT-12> | grep -iE 'key|token|secret|pass|AWS|BEGIN' \
   && echo "IMAGE_SECRET_HIT" || echo "IMAGE_HISTORY_CLEAN"
 docker run --rm hni-leads:<COMMIT-12> \
-  python -c "import legal_osint_tracker, sys; print(legal_osint_tracker.__file__)"
-# Erwartung: /app/legal_osint_tracker/__init__.py (Source shadowt site-packages)
+  python /app/run_discovery_v3.py --help > /dev/null && echo HELP_EXIT_OK
+# Erwartung: HELP_EXIT_OK (Default-CMD, keine Acquisition, keine Writes)
 ```
 
 ## 5. Start (gehärtet, keine Ports) + Smoke
 
+Der Service ist bewusst One-Shot (`restart: "no"`): Default-CMD `--help` laeuft,
+exited 0, Container bleibt als `Exited (0)` stehen. WICHTIG: `VAR=... sudo ...`
+verliert die Variable durch sudo env_reset — immer `sudo -n env VAR=... ...` nutzen.
+
 ```bash
 cd <DEPLOY_DIR>
-HNI_IMAGE_TAG=<COMMIT-12> docker compose -f source/deploy/compose.yaml up -d --build hni-run
-docker inspect hni-leads-run --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.Ports}}'
-docker logs hni-leads-run  # --help-Output, keine Secrets/PII erwartet
-docker exec hni-leads-run python /app/deploy/docker-healthcheck.py  # READY erwartet
-docker exec hni-leads-run whoami  # appuser erwartet
+sudo -n env HNI_IMAGE_TAG=<COMMIT-12> docker compose -f source/deploy/compose.yaml up -d hni-run
+sudo -n docker inspect hni-leads-run --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.Ports}}'
+sudo -n docker inspect hni-leads-run --format 'exit={{.State.ExitCode}}'
+sudo -n docker logs --tail 15 hni-leads-run  # --help-Output, keine Secrets/PII erwartet
+# Healthcheck laeuft ephemer mit identischer Haertung (Service ist nach Exit 0 nicht exec-faehig):
+sudo -n docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  --user 10000:10000 --tmpfs /tmp -v <VOLUME>:/app/state hni-leads:<COMMIT-12> \
+  python /app/deploy/docker-healthcheck.py  # READY erwartet
+sudo -n docker run --rm hni-leads:<COMMIT-12> whoami  # appuser erwartet
 ```
 
 ## 6. Restart-Test (keine Live-Acquisition)
 
 ```bash
-docker restart hni-leads-run
-docker exec hni-leads-run python /app/deploy/docker-healthcheck.py
-ls -la /var/lib/docker/volumes/... # State-Volume pruefen (Pfad via docker volume inspect)
+sudo -n docker restart hni-leads-run
+sudo -n docker inspect hni-leads-run --format 'exit={{.State.ExitCode}}'
+sudo -n docker volume inspect <VOLUME>  # State-Volume pruefen (kein Browse unter /var/lib/...)
 ```
 
 ## 7. Rollback (Code/Image zurueck, Daten bleiben)
 
 ```bash
 # Vorheriges Image/Commit ist dokumentiert (FINAL REPORT §J). Zurueck:
-HNI_IMAGE_TAG=<VORIGES-TAG> docker compose -f source/deploy/compose.yaml up -d hni-run
-# Volume hni-state wird NICHT geloescht (kein `docker volume rm`, kein destructive cleanup).
+# (Erst-Deployment ohne Vorgaenger: Rollback = Container stoppen/entfernen, Volume behalten.)
+sudo -n env HNI_IMAGE_TAG=<VORIGES-TAG> docker compose -f source/deploy/compose.yaml up -d hni-run
+# Volume wird NICHT geloescht (kein `docker volume rm`, kein destructive cleanup).
 ```
 
 ## 8. Klare No-Gos in diesem Run
