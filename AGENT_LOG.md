@@ -1,4 +1,17 @@
 
+### 2026-09-08 01:30 - feat(deploy): deterministic Prod-Constraints BUILD-WIRKSAM (muse-spark)
+| Feld | Wert |
+|---|---|
+| Agent | opencode (muse-spark) |
+| Task | Reproducible-Build-Run: Gap bewiesen (26 Prod-Deps nur lower-bound, `pip install .` loeste latest; kein Lock-Tool im Repo -> Constraints-Datei statt zweiter Authority; Windows-freeze als Source verworfen). Pins aus auditiertem Live-Image (hni-leads:a4eaa820a50e, py3.12.14, --network none/--read-only): 117 ==-Pins, Self-Install exakt 1x entfernt, Dev/Extras-Leakage per Generator assertiert. Dockerfile-Builder konsumiert sie (`COPY` + `--constraint`, stale shared-contracts-Kommentar korrigiert). 12 Contract-Tests (6 file-level + 5 synthetische Negativkontrollen: missing-pin/private-remote/entferntes --constraint/Dev-Leak/non-strict-Zeile). Carlo-Reconciliation (read-only, IaC): viewer-Rolle dokumentiert (kein sudo/docker, key nur via team_users) vs live sudo+docker+NOPASSWD -> LEGACY_PRIVILEGE/PURPOSE_UNKNOWN, NICHTS geaendert (owner-gated). Base-Digest geparkt (nicht mechanisch beweisbar, kein Update-Workflow). |
+| Dateien modifiziert | `deploy/constraints-prod.txt` (neu, 117 Pins), `Dockerfile` (Builder-Wiring), `tests/test_prod_constraints.py` (neu, 12 Tests), `tests/test_container_contract.py` (+1 required-context), `AGENT_LOG.md` (dieser Eintrag). |
+| Tests | 12/12 neu + 14/14 Container-Contract = 26/26 gruen; `py_compile` OK; `git diff --cached --check` sauber. Kein Docker auf Win-Host -> DOCKER_RUNTIME_BUILD = NOT_PROVEN, STATIC_BUILD_CONTRACT = PROVEN. Keine Broader-Suite (kein Produkt-Code angefasst). |
+| Live-Read-Only | Nur `server-status` (OK), Tailscale-active/connected bestaetigt, `docker run --rm --network none --read-only` Freeze-Probe (ephemeral, spurlos), HNI-Service Exited(0) unberuehrt. Keine Secrets gelesen/geschrieben. |
+| Konvention-Check | OK: explizites Staging (4 Dateien), kein `git add .`, ONE WRITABLE RUN = legal-osint-berlin (company-infra/hos/agent-platform nur gelesen). |
+| Git | Branch `agent/olf-evidence-persistence`. Commit `63fd276` (+ dieser docs(log)-Commit). KEIN Push (owner-gated). |
+| Ergebnis | OK — MECHANICAL_ENFORCEMENT = YES (Build ohne Constraints-Datei bricht; Tests beweisen Wiring). |
+| Follow-up (offen) | (1) Owner-Push. (2) Naechster Server-Build aus diesem HEAD beweist Constraints live (Build-Log pruefen). (3) Base-Digest-Pinning erst mit beweisbarem Digest + Update-Workflow. (4) Carlo-Privilegienentzug nur mit Owner-Freigabe. (5) Supervised Run/Limits/DB-Migration bleiben gegated. |
+
 ### 2026-09-08 00:10 - feat(deploy): HNI Netcup LIVE-Deployment PROVEN (muse-spark)
 | Feld | Wert |
 |---|---|
