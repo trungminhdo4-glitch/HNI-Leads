@@ -222,3 +222,26 @@ def test_partial_reimport_updates_only_scored_fields(tmp_path: Path) -> None:
     assert back.luxury_score == 0.77
     assert back.liquidity_score == 0.8
     assert back.confidence == 0.72
+
+
+def _db_tier(db_path: Path) -> object:
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT olf_tier FROM buyer_leads WHERE register_nr = 'HRB 999 B'"
+        ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_empty_tier_string_keeps_existing_tier(tmp_path: Path) -> None:
+    """Symmetrie zu Textfeldern: olf_tier '' gilt als leer (NULLIF), nicht als Wert."""
+    db_path = tmp_path / "bl.db"
+    _create_contract_ready_db(db_path)
+    store = SqliteLeadStore(db_path)
+    store.upsert_lead(_contract_profile())
+    assert _db_tier(db_path) == "HOT"
+
+    blank = _contract_profile().model_copy(update={"olf_tier": ""})
+    store.upsert_lead(blank)
+
+    assert _db_tier(db_path) == "HOT"

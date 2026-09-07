@@ -87,7 +87,8 @@ def _read_scores(db: Path) -> dict:
         r = conn.execute(
             "SELECT liquidity_score, confidence, luxury_score, ba_intent_score,"
             " liquidity_score_json, score_components_json, evidence_ids_json,"
-            " telefon, olf_tier FROM buyer_leads WHERE register_nr = 'HRB 777'"
+            " telefon, olf_tier, insolvenz_flag FROM buyer_leads"
+            " WHERE register_nr = 'HRB 777'"
         ).fetchone()
     assert r is not None
     return dict(r)
@@ -245,3 +246,20 @@ def test_pipeline_skipba_preserves_hot_lead_end_to_end(
     assert got["olf_tier"] == "HOT"
     assert "500000" in (got["liquidity_score_json"] or "")
     assert "bundesanzeiger" in (got["evidence_ids_json"] or "")
+
+
+def test_preserve_with_fresh_insolvenz_drops_tier(tmp_path: Path) -> None:
+    """Falsifier: frische Insolvenz + preserve -> kein staler HOT-Zombie."""
+    db = _init_db(tmp_path)
+    _seed_full(db)
+
+    insolvent = _zero_hni().model_copy(update={"insolvenz_flag": True})
+    upsert_buyer_leads_v3(
+        db, [_row(_company(), insolvent, '{"zero": true}', 0.0, True)], dry_run=False
+    )
+
+    got = _read_scores(db)
+    assert got["insolvenz_flag"] == 1
+    assert got["olf_tier"] is None
+    # Scores bleiben trotzdem erhalten (nur der Tier faellt).
+    assert got["liquidity_score"] == 0.8

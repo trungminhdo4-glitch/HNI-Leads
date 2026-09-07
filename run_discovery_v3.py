@@ -325,9 +325,10 @@ def upsert_buyer_leads_v3(
         [9] last_news_check_iso (Optional[str]) — None = kein News-Scan, existing bleibt.
         [10] preserve_scores (bool, default False) — True = Skip-BA/Fast-Modus:
              BA-abgeleitete Numerik (liquidity/luxury/confidence/ba_intent)
-             per NULLIF-0.0; zugehoerige JSONs sowie olf_tier/hinweis (abgeleitet
-             aus ungescorten Inputs) per Keep; Kontakte/HR-Felder sowie
-             luxury_signals werden weiter aktualisiert.
+             per NULLIF-0.0; zugehoerige JSONs sowie hinweis per Keep; olf_tier
+             per Keep, ausser frische Insolvenz (excluded.insolvenz_flag=1)
+             loescht den Tier (kein staler HOT-Zombie); Kontakte/HR-Felder
+             sowie luxury_signals werden weiter aktualisiert.
     """
     now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     sql_rows: list[tuple[Any, ...]] = []
@@ -511,7 +512,7 @@ def upsert_buyer_leads_v3(
                 confidence=COALESCE(NULLIF(excluded.confidence, 0.0), buyer_leads.confidence),
                 entity_type=excluded.entity_type,
                 insolvenz_flag=excluded.insolvenz_flag,
-                olf_tier=buyer_leads.olf_tier,
+                olf_tier=CASE WHEN excluded.insolvenz_flag = 1 THEN NULL ELSE buyer_leads.olf_tier END,
                 ba_intent_score=COALESCE(NULLIF(excluded.ba_intent_score, 0.0), buyer_leads.ba_intent_score),
                 exit_value_eur=excluded.exit_value_eur,
                 exit_event=excluded.exit_event,

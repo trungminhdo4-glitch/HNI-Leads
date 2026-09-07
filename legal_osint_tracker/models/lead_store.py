@@ -179,7 +179,7 @@ class SqliteLeadStore(LeadStore):
                     risk_score=COALESCE(NULLIF(excluded.risk_score, 0.0), buyer_leads.risk_score),
                     entity_type=COALESCE(excluded.entity_type, buyer_leads.entity_type),
                     insolvenz_flag=COALESCE(excluded.insolvenz_flag, buyer_leads.insolvenz_flag),
-                    olf_tier=COALESCE(excluded.olf_tier, buyer_leads.olf_tier),
+                    olf_tier=COALESCE(NULLIF(excluded.olf_tier, ''), buyer_leads.olf_tier),
                     email=COALESCE(NULLIF(excluded.email, ''), buyer_leads.email),
                     telefon=COALESCE(NULLIF(excluded.telefon, ''), buyer_leads.telefon),
                     impressum_url=COALESCE(NULLIF(excluded.impressum_url, ''), buyer_leads.impressum_url),
