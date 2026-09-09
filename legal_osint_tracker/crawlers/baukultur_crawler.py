@@ -52,6 +52,9 @@ class BaukulturCrawler:
         self._last_fetch: Optional[datetime] = None
         self._cached_projects: list[BauprojektRecord] = []
         self._cached_companies: set[str] = set()
+        self.last_status: str = "NOT_RUN"
+        self.last_status_code: Optional[int] = None
+        self.last_error: Optional[str] = None
 
     @property
     def session(self) -> requests.Session:
@@ -79,11 +82,27 @@ class BaukulturCrawler:
         try:
             resp = self.session.get(_BAUKULTUR_URL, timeout=_TIMEOUT_SEC)
             resp.raise_for_status()
+        except requests.HTTPError as exc:
+            code = exc.response.status_code if exc.response is not None else None
+            self.last_status_code = code
+            if code is not None and 400 <= code < 500 and code not in (408, 425, 429):
+                self.last_status = "PERMANENT_FAILURE"
+            else:
+                self.last_status = "TEMPORARY_FAILURE"
+            self.last_error = f"HTTP {code}: {exc}"
+            logger.warning("Baukultur: %s (%s)", self.last_status, self.last_error)
+            return list(self._cached_projects)
         except Exception as exc:
-            logger.warning("Baukultur: Request fehlgeschlagen: %s", exc)
-            return self._cached_projects if self._cached_projects else []
+            self.last_status = "TEMPORARY_FAILURE"
+            self.last_status_code = None
+            self.last_error = repr(exc)
+            logger.warning("Baukultur: TEMPORARY_FAILURE (%s)", self.last_error)
+            return list(self._cached_projects)
 
         projects = self._parse_projects(resp.text)
+        self.last_status = "SUCCESS" if projects else "VALID_EMPTY"
+        self.last_status_code = getattr(resp, "status_code", None)
+        self.last_error = None
         self._cached_projects = projects
         self._last_fetch = now
         self._cached_companies = set()
@@ -173,6 +192,18 @@ class BaukulturCrawler:
             return None
         m = re.search(pat, text, re.IGNORECASE)
         return m.group(1).strip()[:200] if m else None
+
+    def source_status(self) -> dict:
+        """Maschinenlesbarer Source-Zustand fuer Run-Receipts (kein Netzwerk, kein IO)."""
+        return {
+            "source": "baukultur",
+            "url": _BAUKULTUR_URL,
+            "status": self.last_status,
+            "healthy": self.last_status in ("SUCCESS", "VALID_EMPTY"),
+            "status_code": self.last_status_code,
+            "error": self.last_error,
+            "project_count": len(self._cached_projects),
+        }
 
     def company_is_involved(self, company_name: str) -> bool:
         if not self._cached_companies:

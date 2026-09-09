@@ -772,10 +772,19 @@ def run_pipeline(cfg: DiscoveryV3Config) -> list[HNIProfile]:
                 for name in (proj.bauherr, proj.architekt, *proj.investoren):
                     if name:
                         baukultur_companies.add(name.lower())
+            bau_status = bau.source_status()
             if baukultur_companies:
                 logger.info("Baukultur: %d beteiligte Firmen geladen.", len(baukultur_companies))
-        except Exception:
-            logger.debug("Baukultur Pre-Fetch fehlgeschlagen.")
+            elif not bau_status["healthy"]:
+                logger.warning(
+                    "Baukultur Pre-Fetch %s: %s",
+                    bau_status["status"],
+                    bau_status["error"],
+                )
+            else:
+                logger.info("Baukultur: 0 relevante Projekte (Quelle erreichbar).")
+        except Exception as exc:
+            logger.warning("Baukultur Pre-Fetch unerwartet fehlgeschlagen: %s", exc)
 
     lr_crawler: LobbyregisterCrawler | None = None
     if cfg.include_lobbyregister and not cfg.dry_run:
